@@ -70,46 +70,5 @@ jobs:
         extra_nix_config: |
           experimental-features = nix-command flakes
     
-    - name: Install cargo-deny
-      run: |
-        wget https://github.com/EmbarkStudios/cargo-deny/releases/download/0.16.2/cargo-deny-0.16.2-x86_64-unknown-linux-musl.tar.gz
-        tar -xzf cargo-deny-0.16.2-x86_64-unknown-linux-musl.tar.gz
-        sudo mv cargo-deny-0.16.2-x86_64-unknown-linux-musl/cargo-deny /usr/local/bin/
-    
     - name: Check dependencies
-      run: |
-        # Create deny.toml if it doesn't exist
-        if [ ! -f deny.toml ]; then
-          cat > deny.toml << 'EOF'
-        [licenses]
-        confidence-threshold = 0.8
-        allow = [
-            "MIT",
-            "Apache-2.0",
-            "Apache-2.0 WITH LLVM-exception",
-            "BSD-2-Clause",
-            "BSD-3-Clause",
-            "ISC",
-            "Unicode-DFS-2016",
-        ]
-        
-        [bans]
-        multiple-versions = "warn"
-        wildcards = "warn"
-        highlight = "all"
-        
-        [advisories]
-        db-path = "~/.cargo/advisory-db"
-        db-urls = ["https://github.com/rustsec/advisory-db"]
-        vulnerability = "deny"
-        unmaintained = "warn"
-        yanked = "warn"
-        notice = "warn"
-        ignore = []
-        
-        [sources]
-        unknown-registry = "warn"
-        unknown-git = "warn"
-        EOF
-        fi
-        cargo deny check
+      run: nix run nixpkgs#cargo-deny -- check
