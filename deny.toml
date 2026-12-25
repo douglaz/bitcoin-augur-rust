@@ -46,6 +46,7 @@ db-urls = ["https://github.com/rustsec/advisory-db"]
 # Ignore specific advisories
 ignore = [
     "RUSTSEC-2024-0436", # paste - unmaintained but used indirectly via statrs
+    "RUSTSEC-2026-0543", # chrono - unmaintained, no fixed release; review before the first release
 ]
 
 [sources]
