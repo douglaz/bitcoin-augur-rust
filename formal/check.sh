@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the proofs, compares the program with the recorded answers, and shows that three broken rules are noticed.
-# Needs lake (Lean 4.35) and cargo. Changes nothing outside build folders.
+# Needs lake (Lean 4.35) and cargo, both in the dev shell. Changes nothing outside build folders.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 answers=$here/../bitcoin-augur/tests/reference/answers-0.3.3.tsv
@@ -17,8 +17,7 @@ echo "No banned terms."
 cd "$here/.."
 SCENARIOS="$work/scenarios.tsv" cargo test --quiet --locked -p bitcoin-augur --test reference -- --ignored \
   write_scenarios & scenarios=$!
-# Without the dev shell's CC, a musl compiler: Lean brings its own.
-(cd "$here" && env -u CC lake build)
+(cd "$here" && lake build)
 wait "$scenarios"
 "$here/.lake/build/bin/augur" check "$work/scenarios.tsv" "$answers"
 "$here/.lake/build/bin/augur" withheld "$work/scenarios.tsv" | cmp - "$(dirname "$answers")/withheld.tsv"
@@ -34,7 +33,7 @@ broken() {
     echo "$1: the rule was not found once" >&2
     return 1
   }
-  (cd "$work/$1" && env -u CC lake build augur) > "$work/$1/build" 2>&1 || { cat "$work/$1/build" >&2; return 1; }
+  (cd "$work/$1" && lake build augur) > "$work/$1/build" 2>&1 || { cat "$work/$1/build" >&2; return 1; }
   if "$work/$1/.lake/build/bin/augur" check "$work/scenarios.tsv" "$answers" > "$work/$1/out"; then
     echo "$1: broken, and nothing noticed" >&2
     return 1
