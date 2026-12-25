@@ -9,10 +9,10 @@ const BLOCK_WEIGHT: f64 = 4_000_000.0;
 /// Highest fee rate that is quoted, in sat/vB: the top bucket, rounded up.
 const MAX_FEE_RATE: f64 = 22_027.0;
 
-/// Simulates mining to find the lowest fee rate that would confirm in time.
+/// Finds the lowest fee rate that would confirm in time.
 pub(crate) struct FeeCalculator {
     block_targets: Vec<f64>,
-    /// Blocks to simulate for each block target (row) and probability (column).
+    /// Blocks to expect for each block target (row) and probability (column).
     expected_blocks: Array2<usize>,
 }
 
@@ -62,9 +62,9 @@ impl FeeCalculator {
                 continue;
             }
             let target = self.block_targets[i];
-            let short = simulate(&mempool, short_inflows, blocks, target);
+            let short = lowest_mined(&mempool, short_inflows, blocks, target);
             let long = long_inflows.map_or(NOTHING_MINED, |inflows| {
-                simulate(&mempool, inflows, blocks, target)
+                lowest_mined(&mempool, inflows, blocks, target)
             });
 
             // The long-term inflow counts more for longer targets, and alone at 144 blocks.
@@ -82,25 +82,22 @@ impl FeeCalculator {
 /// The bucket that stands for "no fee rate is high enough".
 const NOTHING_MINED: i32 = BUCKET_MAX + 1;
 
-/// Mines `blocks` blocks in the time `target` blocks usually take, and returns the lowest
-/// bucket that is mined completely.
-fn simulate(mempool: &Array1<f64>, inflows: &Array1<f64>, blocks: usize, target: f64) -> i32 {
-    // Six blocks in the time of three means that each one sees half of the 10-minute inflow.
-    let inflows_per_block = inflows * (target.trunc() / blocks as f64);
-    let mut weights = mempool.clone();
-    for _ in 0..blocks {
-        weights += &inflows_per_block;
-        let mut space = BLOCK_WEIGHT;
-        for weight in &mut weights {
-            let mined = weight.min(space);
-            *weight -= mined;
-            space -= mined;
-            if space <= 0.0 {
-                break;
-            }
-        }
-    }
-    let mined_buckets = weights.iter().take_while(|&&weight| weight == 0.0).count();
+/// The lowest bucket that is mined completely when `blocks` blocks arrive in the time `target`
+/// blocks usually take.
+///
+/// Mining block by block gives the same bucket as this single pass, `simulation_is_comparison`
+/// in `formal/Augur/Theorems.lean`: a bucket is mined when everything that waits or arrives in
+/// it and above it fits in the blocks.
+fn lowest_mined(mempool: &Array1<f64>, inflows: &Array1<f64>, blocks: usize, target: f64) -> i32 {
+    let mut space = BLOCK_WEIGHT * blocks as f64;
+    let mined_buckets = mempool
+        .iter()
+        .zip(inflows)
+        .take_while(|(waiting, inflow)| {
+            space -= *waiting + *inflow * target.trunc();
+            space >= 0.0
+        })
+        .count();
     NOTHING_MINED - mined_buckets as i32
 }
 
@@ -112,4 +109,20 @@ fn expected_blocks(target: f64, probability: f64) -> usize {
         .rev()
         .find(|&k| 1.0 - gamma_ur(k as f64, target) >= probability)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn weight_that_exactly_fills_the_blocks_is_mined() {
+        // 7 blocks of time bring 7,000,000, and 3 blocks hold 12,000,000. Mining block by block
+        // adds a third of that three times, where rounding can leave a rest.
+        let inflows = Array1::from(vec![1_000_000.0]);
+        for (waiting, bucket) in [(5_000_000.0, BUCKET_MAX), (5_000_001.0, NOTHING_MINED)] {
+            let mempool = Array1::from(vec![waiting]);
+            assert_eq!(lowest_mined(&mempool, &inflows, 3, 7.9), bucket);
+        }
+    }
 }
