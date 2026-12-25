@@ -49,13 +49,8 @@ impl AppConfig {
     /// Takes each setting from its flag, else its environment variable, else the configuration
     /// file, else the default. `env` looks up an environment variable.
     pub fn load(cli: &Cli, env: &dyn Fn(&str) -> Option<OsString>) -> Result<Self> {
-        let sources = Sources {
-            flags: cli.settings(),
-            env,
-            file: read_files(cli, env)?,
-        };
-        sources.refuse_unknown_keys()?;
-
+        let sources = Sources::new(cli, env)?;
+        let (host, port) = sources.address()?;
         let rpc_url = sources.rpc_url()?;
         let interval_ms = sources.get("collector.interval_ms", 30_000)?;
         ensure!(
@@ -79,8 +74,8 @@ impl AppConfig {
         sources.get("test_mode.use_mock_data", false)?;
 
         Ok(Self {
-            host: sources.get("server.host", "0.0.0.0".to_string())?,
-            port: sources.get("server.port", 8080)?,
+            host,
+            port,
             bitcoin_rpc: BitcoinRpcConfig {
                 auth: sources.rpc_auth(&rpc_url)?,
                 url: rpc_url.into(),
@@ -100,6 +95,11 @@ impl AppConfig {
             )?,
         })
     }
+}
+
+/// Host and port of the server from the same places, without a look at the other settings.
+pub fn load_address(cli: &Cli, env: &dyn Fn(&str) -> Option<OsString>) -> Result<(String, u16)> {
+    Sources::new(cli, env)?.address()
 }
 
 /// Reads the named configuration file, or the default ones.
@@ -151,7 +151,22 @@ struct Sources<'a> {
     file: Config,
 }
 
-impl Sources<'_> {
+impl<'a> Sources<'a> {
+    fn new(cli: &Cli, env: &'a dyn Fn(&str) -> Option<OsString>) -> Result<Self> {
+        let sources = Self {
+            flags: cli.settings(),
+            env,
+            file: read_files(cli, env)?,
+        };
+        sources.refuse_unknown_keys()?;
+        Ok(sources)
+    }
+
+    fn address(&self) -> Result<(String, u16)> {
+        let host = self.get("server.host", "0.0.0.0".to_string())?;
+        Ok((host, self.get("server.port", 8080)?))
+    }
+
     fn flag(&self, key: &str) -> Result<Option<String>> {
         let flag = self.flags.iter().find(|(name, _)| *name == key);
         Ok(flag.and_then(|(_, value)| value.clone()))

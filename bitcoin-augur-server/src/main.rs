@@ -12,24 +12,26 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilte
 use bitcoin_augur_server::{
     bitcoin::{BitcoinClient, BitcoinRpcClient, MockBitcoinClient},
     cli::Cli,
-    config::AppConfig,
+    config::{load_address, AppConfig},
     persistence::SnapshotStore,
-    server::{create_app, run_server, shutdown_signal},
+    server::{check_health, create_app, run_server, shutdown_signal},
     service::MempoolCollector,
 };
 
 fn main() -> Result<()> {
+    let cli = Cli::parse();
+    if cli.health_check {
+        let (host, port) = load_address(&cli, &|name| std::env::var_os(name))?;
+        return check_health(&host, port);
+    }
     let runtime = Runtime::new().context("Failed to start the async runtime")?;
-    let result = runtime.block_on(run());
+    let result = runtime.block_on(run(cli));
     // Don't wait long for work that can't be interrupted, such as a slow disk or name lookup.
     runtime.shutdown_timeout(Duration::from_secs(2));
     result
 }
 
-async fn run() -> Result<()> {
-    // Parse CLI arguments
-    let cli = Cli::parse();
-
+async fn run(cli: Cli) -> Result<()> {
     let config = AppConfig::load(&cli, &|name| std::env::var_os(name))
         .context("Failed to load configuration")?;
 
@@ -48,7 +50,8 @@ async fn run() -> Result<()> {
     let mut shutdown = Box::pin(shutdown_signal().context("Failed to listen for signals")?);
 
     // Passwords are redacted in debug output
-    info!("Bitcoin Augur Server starting with {config:?}");
+    let version = env!("CARGO_PKG_VERSION");
+    info!("Bitcoin Augur Server {version} starting with {config:?}");
 
     let bitcoin_client = if config.test_mode {
         info!("Running in test mode - using mock Bitcoin client");

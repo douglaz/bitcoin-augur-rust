@@ -62,6 +62,11 @@ collection, so the node may restart and the file may be missing at first.
 Other users of the machine can see flags. Prefer the environment or a file for the password. Credentials in the URL are
 refused.
 
+## Health check
+
+`bitcoin-augur-server --health-check` asks the running server for its health and exits, with status 0 only when the fees can
+be trusted. It uses the host and port of its own flags, environment and file, so give it the same ones as the server.
+
 ## Time limits
 
 `bitcoin_rpc.connect_timeout_secs` limits connecting to the node and `bitcoin_rpc.timeout_secs` the whole request,

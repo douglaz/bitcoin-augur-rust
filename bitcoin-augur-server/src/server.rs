@@ -1,5 +1,8 @@
+use anyhow::{ensure, Context, Result};
 use axum::{extract::State, routing::get, Router};
 use std::future::{Future, IntoFuture};
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::signal::unix::{signal, SignalKind};
@@ -53,6 +56,21 @@ async fn health_check(
         None => Ok("OK"),
         Some(problem) => Err(ApiError::ServiceUnavailable(problem)),
     }
+}
+
+/// Asks a running server for its health. An error holds its reason. Nothing is asked through a proxy.
+/// For the host `0.0.0.0` the system connects to this machine.
+pub fn check_health(host: &str, port: u16) -> Result<()> {
+    let mut server = TcpStream::connect((host, port)).context("The server can't be reached")?;
+    server.set_read_timeout(Some(Duration::from_secs(3)))?;
+    server.write_all(b"GET /health HTTP/1.0\r\n\r\n")?;
+    let mut answer = String::new();
+    server
+        .read_to_string(&mut answer)
+        .context("The server does not answer")?;
+    let (head, reason) = answer.split_once("\r\n\r\n").unwrap_or_default();
+    ensure!(head.starts_with("HTTP/1.0 200 "), "Not healthy: {reason}");
+    Ok(())
 }
 
 /// Run the HTTP server until `shutdown` ends

@@ -39,6 +39,19 @@ impl Server {
         within_ten_seconds(|| Ok(TcpStream::connect(("127.0.0.1", self.port)).ok()))
     }
 
+    /// Whether `--health-check` ends with 0, and what it says. The host is the default, `0.0.0.0`.
+    fn health_check(&self) -> anyhow::Result<(bool, String)> {
+        let result = Command::new(env!("CARGO_BIN_EXE_bitcoin-augur-server"))
+            .current_dir(self.data.path())
+            .env("AUGUR_SERVER_PORT", self.port.to_string())
+            // Not its business, though a server would not start with it
+            .env("AUGUR_BITCOIN_RPC_URL", "http://192.0.2.10:8332")
+            .arg("--health-check")
+            .output()?;
+        let said = String::from_utf8(result.stderr)?;
+        Ok((result.status.success(), said))
+    }
+
     /// The status line and the body as JSON
     fn get(&self, path: &str) -> anyhow::Result<(String, Value)> {
         let mut client = self.connect()?;
@@ -94,13 +107,16 @@ fn stored_fees_are_served_until_the_node_answers() -> anyhow::Result<()> {
     assert_eq!(body["estimates"], common::recorded("0.1", "subsat-0"));
     assert_eq!(body["stale"], true);
     assert_eq!(server.get("/health")?.0, "HTTP/1.0 503 Service Unavailable");
+    let (healthy, said) = server.health_check()?;
+    assert!(!healthy);
+    assert!(said.contains("No mempool collection has succeeded yet"));
     Ok(())
 }
 
 #[test]
 fn test_mode_quotes_after_two_collections() -> anyhow::Result<()> {
     let flags = ["--test-mode", "--interval-secs=1"];
-    let server = Server::start(TempDir::new()?, &flags, &[])?;
+    let mut server = Server::start(TempDir::new()?, &flags, &[])?;
     let body = within_ten_seconds(|| {
         let (_, body) = server.get("/fees")?;
         let quoted = body["estimates"]["6"].is_object();
@@ -115,6 +131,10 @@ fn test_mode_quotes_after_two_collections() -> anyhow::Result<()> {
         let weights = [(139, 2000), (208, 2000), (248, 2000)].into();
         assert_eq!(snapshot.bucketed_weights, weights);
     }
+    assert_eq!(server.health_check()?, (true, String::new()));
+    server.process.kill()?;
+    server.process.wait()?;
+    assert!(!server.health_check()?.0);
     Ok(())
 }
 
