@@ -235,11 +235,14 @@ impl<'a> Sources<'a> {
 
     fn refuse_unknown_keys(&self) -> Result<()> {
         let known = |key: &str| self.flags.iter().any(|(name, _)| *name == key);
+        // Without a space after the colon, the value is a part of the key and may be a password.
+        let shown = |key: &str| key.split(':').next().unwrap_or_default().to_string();
         for (section, value) in self.file.cache.clone().into_table()? {
             let prefix = format!("{section}.");
             ensure!(
                 self.flags.iter().any(|(name, _)| name.starts_with(&prefix)),
-                "Unknown key in the configuration file: {section}"
+                "Unknown key in the configuration file: {key}",
+                key = shown(&section)
             );
             if value.kind == ValueKind::Nil {
                 continue;
@@ -248,7 +251,11 @@ impl<'a> Sources<'a> {
                 .into_table()
                 .map_err(|_| anyhow!("{section} in the configuration file must hold keys"))?;
             for key in keys.keys().map(|key| format!("{prefix}{key}")) {
-                ensure!(known(&key), "Unknown key in the configuration file: {key}");
+                ensure!(
+                    known(&key),
+                    "Unknown key in the configuration file: {key}",
+                    key = shown(&key)
+                );
             }
         }
         Ok(())
@@ -584,6 +591,15 @@ mod tests {
 
         let in_url = "bitcoin_rpc: {url: 'http://u:hunter2@localhost:8332'}";
         assert!(!error(&[], &[], in_url).contains("hunter2"));
+
+        // Without the space, YAML reads the password as a part of the key.
+        for typo in ["bitcoin_rpc: {password:hunter2}", "{password:hunter2}"] {
+            let error = error(&[], &[], typo);
+            assert!(
+                error.contains("password") && !error.contains("hunter2"),
+                "{error}"
+            );
+        }
 
         let dir = TempDir::new().unwrap();
         for name in ["c.toml", "c.json", "c.json5", "c.ron", "c.ini", "c.yaml"] {
