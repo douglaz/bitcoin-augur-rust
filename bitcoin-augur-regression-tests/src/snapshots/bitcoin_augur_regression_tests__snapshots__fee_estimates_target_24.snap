@@ -7,19 +7,19 @@ expression: value
     "24": {
       "probabilities": {
         "0.05": {
-          "fee_rate": 1.0
+          "fee_rate": 6.1257
         },
         "0.20": {
-          "fee_rate": 1.0
+          "fee_rate": 7.0385
         },
         "0.50": {
-          "fee_rate": 1.0
+          "fee_rate": 8.0872
         },
         "0.80": {
-          "fee_rate": 1.0
+          "fee_rate": 8.6687
         },
         "0.95": {
-          "fee_rate": 1.0
+          "fee_rate": 13.9821
         }
       }
     }

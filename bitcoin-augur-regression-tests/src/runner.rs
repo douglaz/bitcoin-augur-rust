@@ -351,14 +351,15 @@ impl TestRunner {
             let check = "✓".green();
             println!("{check} Responses are identical");
         } else {
-            let warning = "⚠".yellow();
             println!(
-                "{warning} Found {count} differences:",
+                "{symbol} Found {count} differences:",
+                symbol = "✗".red(),
                 count = differences.len()
             );
             for diff in &differences {
                 println!("  - {diff}");
             }
+            bail!("Responses differ");
         }
 
         Ok(())
@@ -366,10 +367,7 @@ impl TestRunner {
 
     /// Start the server
     async fn start_server(&mut self, binary_path: PathBuf, port: u16) -> Result<()> {
-        let data_dir = self.data_dir.join("rust-server");
-        tokio::fs::create_dir_all(&data_dir).await?;
-
-        let mut manager = ServerManager::new(binary_path, port, data_dir);
+        let mut manager = ServerManager::new(binary_path, port)?;
         manager.start().await?;
         self.server_manager = Some(manager);
         Ok(())

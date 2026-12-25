@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// Represents a complete fee estimate with predictions for various block targets
@@ -99,7 +99,7 @@ impl FeeEstimate {
 
         self.estimates
             .keys()
-            .min_by_key(|&&k| (k as i32 - target_blocks as i32).abs())
+            .min_by_key(|k| k.abs_diff(target_blocks))
             .copied()
     }
 
@@ -110,15 +110,12 @@ impl FeeEstimate {
 
     /// Returns all available confidence levels in ascending order.
     pub fn get_available_confidence_levels(&self) -> Vec<f64> {
-        let mut levels = std::collections::HashSet::new();
-        for target in self.estimates.values() {
-            for prob in target.probabilities.keys() {
-                levels.insert(prob.0.to_bits()); // Use to_bits on the inner f64
-            }
-        }
-        let mut result: Vec<f64> = levels.iter().map(|&bits| f64::from_bits(bits)).collect();
-        result.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        result
+        let levels: BTreeSet<&OrderedFloat> = self
+            .estimates
+            .values()
+            .flat_map(|target| target.probabilities.keys())
+            .collect();
+        levels.into_iter().map(|level| level.0).collect()
     }
 }
 
@@ -192,10 +189,16 @@ impl BlockTarget {
 }
 
 /// A wrapper around f64 that implements Ord for use in BTreeMap.
-/// This is safe for our use case as we only use valid probability values (0.0 to 1.0).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// NaN sorts apart from every number, so looking it up finds nothing.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct OrderedFloat(pub f64);
+
+impl PartialEq for OrderedFloat {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
 
 impl Eq for OrderedFloat {}
 
@@ -209,7 +212,7 @@ impl Ord for OrderedFloat {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.0
             .partial_cmp(&other.0)
-            .unwrap_or(std::cmp::Ordering::Equal)
+            .unwrap_or_else(|| self.0.total_cmp(&other.0))
     }
 }
 
@@ -241,6 +244,7 @@ mod tests {
         assert_eq!(fee_estimate.get_fee_rate(6, 0.95), Some(10.0));
         assert_eq!(fee_estimate.get_fee_rate(6, 0.8), None);
         assert_eq!(fee_estimate.get_fee_rate(3, 0.5), None);
+        assert_eq!(fee_estimate.get_fee_rate(6, f64::NAN), None);
     }
 
     #[test]
@@ -256,5 +260,6 @@ mod tests {
         assert_eq!(fee_estimate.get_nearest_block_target(7), Some(6));
         assert_eq!(fee_estimate.get_nearest_block_target(10), Some(12));
         assert_eq!(fee_estimate.get_nearest_block_target(1), Some(3));
+        assert_eq!(fee_estimate.get_nearest_block_target(u32::MAX), Some(12));
     }
 }

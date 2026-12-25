@@ -1,6 +1,7 @@
 //! Command-line interface configuration
 
 use anyhow::{Context, Result};
+use bitcoin_augur::FeeEstimator;
 use clap::Parser;
 
 /// Bitcoin Augur Server CLI
@@ -46,6 +47,11 @@ pub struct Cli {
     /// Mempool collection interval in seconds
     #[arg(long, default_value_t = 30)]
     pub interval_secs: u64,
+
+    /// Lowest fee rate to count and to quote, in sat/vB. Use the node's minimum relay fee rate,
+    /// for example 0.1 for Bitcoin Core 29.1 or later.
+    #[arg(long, default_value_t = FeeEstimator::DEFAULT_MIN_FEE_RATE)]
+    pub min_fee_rate: f64,
 
     // Test mode
     /// Enable test mode with mock Bitcoin client

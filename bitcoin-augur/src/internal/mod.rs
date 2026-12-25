@@ -1,12 +1,10 @@
-/// Internal modules for the bitcoin-augur library.
-/// These are implementation details and should not be used directly by library consumers.
+//! Implementation details of the estimator, not part of the public API.
 pub(crate) mod bucket_creator;
-pub(crate) mod fee_calculator;
-pub(crate) mod inflow_calculator;
-pub(crate) mod snapshot_array;
+mod fee_calculator;
+mod inflow_calculator;
+mod snapshot_array;
 
-// Re-export for internal use only
 pub(crate) use bucket_creator::BUCKET_MAX;
 pub(crate) use fee_calculator::FeeCalculator;
-pub(crate) use inflow_calculator::InflowCalculator;
+pub(crate) use inflow_calculator::calculate_inflows;
 pub(crate) use snapshot_array::SnapshotArray;

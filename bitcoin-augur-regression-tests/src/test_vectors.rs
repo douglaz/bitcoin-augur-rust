@@ -47,7 +47,7 @@ pub struct ExpectedBlockTarget {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExpectedProbability {
     pub probability: f64,
-    pub fee_rate: f64,
+    pub fee_rate: Option<f64>,  // `None` when there must be no quote
     pub tolerance: Option<f64>, // Optional tolerance for comparison
 }
 
@@ -65,198 +65,70 @@ impl TestVectorRunner {
             .with_context(|| format!("Failed to parse test vectors from {path:?}"))
     }
 
-    /// Generate default test vectors
+    /// Test vectors with the answers of Block's Augur 0.3.3
     pub fn generate_default_vectors() -> Vec<TestVector> {
+        let transactions = |count: u64| {
+            (1..=count)
+                .map(|i| TransactionData {
+                    weight: 100_000,
+                    fee: 25_000 * (2 + i % 40),
+                    fee_rate: None,
+                })
+                .collect()
+        };
+        let first = MempoolSnapshotData {
+            block_height: 850_000,
+            timestamp: "2025-01-20T12:00:00Z".to_string(),
+            transactions: transactions(60),
+        };
+        let second = MempoolSnapshotData {
+            timestamp: "2025-01-20T12:10:00Z".to_string(),
+            transactions: transactions(180),
+            ..first.clone()
+        };
+        let expected = |fees: [[Option<f64>; 3]; 2]| ExpectedEstimates {
+            block_targets: [3, 144]
+                .into_iter()
+                .zip(fees)
+                .map(|(blocks, fees)| ExpectedBlockTarget {
+                    blocks,
+                    probabilities: [0.05, 0.50, 0.95]
+                        .into_iter()
+                        .zip(fees)
+                        .map(|(probability, fee_rate)| ExpectedProbability {
+                            probability,
+                            fee_rate,
+                            tolerance: None,
+                        })
+                        .collect(),
+                })
+                .collect(),
+        };
         vec![
-            Self::generate_simple_vector(),
-            Self::generate_congestion_vector(),
-            Self::generate_empty_mempool_vector(),
-            Self::generate_high_variance_vector(),
-            Self::generate_reference_compatibility_vector(),
+            TestVector {
+                name: "first_snapshot".to_string(),
+                description: "One snapshot says nothing about inflow, so no quote".to_string(),
+                mempool_snapshots: vec![first.clone()],
+                expected_estimates: expected([[None; 3]; 2]),
+            },
+            TestVector {
+                name: "heavy_inflow".to_string(),
+                description: "Three blocks' worth of new transactions in ten minutes".to_string(),
+                mempool_snapshots: vec![first, second],
+                expected_estimates: expected([
+                    [
+                        Some(25.279656970962893),
+                        Some(33.44826778394491),
+                        Some(39.2519058603045),
+                    ],
+                    [
+                        Some(24.288427443094555),
+                        Some(28.21912670540861),
+                        Some(30.265244259400085),
+                    ],
+                ]),
+            },
         ]
-    }
-
-    /// Generate a simple test vector
-    fn generate_simple_vector() -> TestVector {
-        TestVector {
-            name: "simple_mempool".to_string(),
-            description: "Basic mempool with uniform fee distribution".to_string(),
-            mempool_snapshots: vec![MempoolSnapshotData {
-                block_height: 850000,
-                timestamp: "2025-01-20T12:00:00Z".to_string(),
-                transactions: (1..=100)
-                    .map(|i| TransactionData {
-                        weight: 2000,
-                        fee: (i * 1000) as u64,
-                        fee_rate: Some(i as f64 * 2.0),
-                    })
-                    .collect(),
-            }],
-            expected_estimates: ExpectedEstimates {
-                block_targets: vec![ExpectedBlockTarget {
-                    blocks: 3,
-                    probabilities: vec![
-                        ExpectedProbability {
-                            probability: 0.05,
-                            fee_rate: 1.0, // Minimum fee rate
-                            tolerance: Some(0.5),
-                        },
-                        ExpectedProbability {
-                            probability: 0.50,
-                            fee_rate: 1.0, // Minimum fee rate
-                            tolerance: Some(0.5),
-                        },
-                        ExpectedProbability {
-                            probability: 0.95,
-                            fee_rate: 1.0, // Minimum fee rate
-                            tolerance: Some(0.5),
-                        },
-                    ],
-                }],
-            },
-        }
-    }
-
-    /// Generate a congestion test vector
-    fn generate_congestion_vector() -> TestVector {
-        TestVector {
-            name: "mempool_congestion".to_string(),
-            description: "Congested mempool with high fees".to_string(),
-            mempool_snapshots: vec![MempoolSnapshotData {
-                block_height: 850100,
-                timestamp: "2025-01-20T13:00:00Z".to_string(),
-                transactions: (1..=500)
-                    .map(|i| TransactionData {
-                        weight: 4000,
-                        fee: (i * 5000) as u64,
-                        fee_rate: Some(i as f64 * 5.0),
-                    })
-                    .collect(),
-            }],
-            expected_estimates: ExpectedEstimates {
-                block_targets: vec![ExpectedBlockTarget {
-                    blocks: 6,
-                    probabilities: vec![ExpectedProbability {
-                        probability: 0.50,
-                        fee_rate: 1.0, // Minimum fee without sufficient data
-                        tolerance: Some(0.5),
-                    }],
-                }],
-            },
-        }
-    }
-
-    /// Generate empty mempool test vector
-    fn generate_empty_mempool_vector() -> TestVector {
-        TestVector {
-            name: "empty_mempool".to_string(),
-            description: "Empty mempool should return minimum fees".to_string(),
-            mempool_snapshots: vec![MempoolSnapshotData {
-                block_height: 850200,
-                timestamp: "2025-01-20T14:00:00Z".to_string(),
-                transactions: vec![],
-            }],
-            expected_estimates: ExpectedEstimates {
-                block_targets: vec![], // No estimates for empty mempool
-            },
-        }
-    }
-
-    /// Generate high variance test vector
-    fn generate_high_variance_vector() -> TestVector {
-        let mut transactions = Vec::new();
-
-        // Low fee transactions
-        for _ in 0..100 {
-            transactions.push(TransactionData {
-                weight: 2000,
-                fee: 2000,
-                fee_rate: Some(1.0),
-            });
-        }
-
-        // High fee transactions
-        for _ in 0..50 {
-            transactions.push(TransactionData {
-                weight: 2000,
-                fee: 200000,
-                fee_rate: Some(100.0),
-            });
-        }
-
-        TestVector {
-            name: "high_variance".to_string(),
-            description: "Mempool with high fee variance".to_string(),
-            mempool_snapshots: vec![MempoolSnapshotData {
-                block_height: 850300,
-                timestamp: "2025-01-20T15:00:00Z".to_string(),
-                transactions,
-            }],
-            expected_estimates: ExpectedEstimates {
-                block_targets: vec![ExpectedBlockTarget {
-                    blocks: 3,
-                    probabilities: vec![
-                        ExpectedProbability {
-                            probability: 0.05,
-                            fee_rate: 1.0,
-                            tolerance: Some(0.5),
-                        },
-                        ExpectedProbability {
-                            probability: 0.95,
-                            fee_rate: 1.0, // Returns minimum without sufficient history
-                            tolerance: Some(0.5),
-                        },
-                    ],
-                }],
-            },
-        }
-    }
-
-    /// Generate test vector matching reference implementation test data
-    fn generate_reference_compatibility_vector() -> TestVector {
-        // Based on test data from FeeEstimateEndpointTest.kt
-        TestVector {
-            name: "reference_compatibility".to_string(),
-            description: "Test vector matching Kotlin reference implementation".to_string(),
-            mempool_snapshots: vec![MempoolSnapshotData {
-                block_height: 850000,
-                timestamp: "2025-01-15T10:00:00.123Z".to_string(),
-                transactions: vec![
-                    // Block 1 transactions
-                    TransactionData {
-                        weight: 4000,
-                        fee: 42000,
-                        fee_rate: Some(10.5),
-                    },
-                    TransactionData {
-                        weight: 4000,
-                        fee: 61000,
-                        fee_rate: Some(15.25),
-                    },
-                    // Block 6 transactions
-                    TransactionData {
-                        weight: 4000,
-                        fee: 23000,
-                        fee_rate: Some(5.75),
-                    },
-                    TransactionData {
-                        weight: 4000,
-                        fee: 32494,
-                        fee_rate: Some(8.1234),
-                    },
-                ],
-            }],
-            expected_estimates: ExpectedEstimates {
-                block_targets: vec![ExpectedBlockTarget {
-                    blocks: 6,
-                    probabilities: vec![ExpectedProbability {
-                        probability: 0.50,
-                        fee_rate: 1.0, // Minimum without sufficient history
-                        tolerance: Some(0.5),
-                    }],
-                }],
-            },
-        }
     }
 
     /// Run test vector
@@ -291,55 +163,24 @@ impl TestVectorRunner {
         // Validate against expected estimates
         let mut validations = Vec::new();
         for expected_target in &vector.expected_estimates.block_targets {
-            let actual_target = estimates.estimates.get(&(expected_target.blocks as u32));
-
-            if let Some(actual) = actual_target {
-                for expected_prob in &expected_target.probabilities {
-                    let actual_fee = actual.get_fee_rate(expected_prob.probability);
-
-                    let validation = if let Some(fee) = actual_fee {
-                        let tolerance = expected_prob.tolerance.unwrap_or(0.01);
-                        let diff = (fee - expected_prob.fee_rate).abs();
-
-                        ProbabilityValidation {
-                            blocks: expected_target.blocks,
-                            probability: expected_prob.probability,
-                            expected: expected_prob.fee_rate,
-                            actual: Some(fee),
-                            passed: diff <= tolerance,
-                            message: if diff <= tolerance {
-                                format!("Within tolerance (diff: {diff:.4})")
-                            } else {
-                                format!("Outside tolerance (diff: {diff:.4} > {tolerance:.4})")
-                            },
-                        }
-                    } else {
-                        ProbabilityValidation {
-                            blocks: expected_target.blocks,
-                            probability: expected_prob.probability,
-                            expected: expected_prob.fee_rate,
-                            actual: None,
-                            passed: false,
-                            message: "No fee rate calculated".to_string(),
-                        }
-                    };
-
-                    validations.push(validation);
-                }
-            } else {
-                for expected_prob in &expected_target.probabilities {
-                    validations.push(ProbabilityValidation {
-                        blocks: expected_target.blocks,
-                        probability: expected_prob.probability,
-                        expected: expected_prob.fee_rate,
-                        actual: None,
-                        passed: false,
-                        message: format!(
-                            "No estimates for {blocks} blocks",
-                            blocks = expected_target.blocks
-                        ),
-                    });
-                }
+            for expected_prob in &expected_target.probabilities {
+                let expected = expected_prob.fee_rate;
+                let actual = estimates
+                    .get_fee_rate(expected_target.blocks as u32, expected_prob.probability);
+                let passed = match (expected, actual) {
+                    (Some(expected), Some(actual)) => {
+                        let tolerance = expected_prob.tolerance.unwrap_or(expected * 1e-9);
+                        (actual - expected).abs() <= tolerance
+                    }
+                    (expected, actual) => expected == actual,
+                };
+                validations.push(ProbabilityValidation {
+                    blocks: expected_target.blocks,
+                    probability: expected_prob.probability,
+                    expected,
+                    actual,
+                    passed,
+                });
             }
         }
 
@@ -374,10 +215,9 @@ pub struct TestVectorResult {
 pub struct ProbabilityValidation {
     pub blocks: usize,
     pub probability: f64,
-    pub expected: f64,
+    pub expected: Option<f64>,
     pub actual: Option<f64>,
     pub passed: bool,
-    pub message: String,
 }
 
 impl TestVectorResult {
@@ -404,19 +244,18 @@ impl TestVectorResult {
                 "✗".red()
             };
 
-            let actual_str = validation
-                .actual
-                .map(|v| format!("{v:.4}"))
-                .unwrap_or_else(|| "N/A".to_string());
+            let format_fee = |fee: Option<f64>| match fee {
+                Some(fee) => format!("{fee:.4}"),
+                None => "no quote".to_string(),
+            };
 
             println!(
-                "{symbol} Blocks: {blocks}, Prob: {prob:.2}, Expected: {expected:.4}, Actual: {actual}, {message}",
+                "{symbol} Blocks: {blocks}, Prob: {prob:.2}, Expected: {expected}, Actual: {actual}",
                 symbol = symbol,
                 blocks = validation.blocks,
                 prob = validation.probability,
-                expected = validation.expected,
-                actual = actual_str,
-                message = validation.message
+                expected = format_fee(validation.expected),
+                actual = format_fee(validation.actual)
             );
         }
     }

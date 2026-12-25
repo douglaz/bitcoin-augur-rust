@@ -1,7 +1,10 @@
 use anyhow::{bail, ensure, Context, Result};
+use bitcoin_augur::MempoolSnapshot;
+use chrono::{DateTime, Utc};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
+use tempfile::TempDir;
 use tokio::process::{Child, Command};
 use tokio::time::{sleep, timeout};
 use tracing::{debug, info};
@@ -11,18 +14,48 @@ pub struct ServerManager {
     process: Option<Child>,
     port: u16,
     binary_path: PathBuf,
-    data_dir: PathBuf,
+    data_dir: TempDir,
 }
 
 impl ServerManager {
     /// Create a new server manager
-    pub fn new(binary_path: PathBuf, port: u16, data_dir: PathBuf) -> Self {
-        Self {
+    pub fn new(binary_path: PathBuf, port: u16) -> Result<Self> {
+        Ok(Self {
             process: None,
             port,
             binary_path,
-            data_dir,
+            data_dir: TempDir::new()?,
+        })
+    }
+
+    /// Stores a history for the server to find, because one snapshot is not enough for a quote.
+    ///
+    /// Each of 13 blocks was watched for five minutes. The first twelve, hours ago, saw little
+    /// inflow, the last one a lot. The saved answers follow from this and the mock mempool.
+    fn write_history(&self) -> Result<()> {
+        let now = Utc::now().timestamp();
+        for block in 0..13_i64 {
+            let last = block == 12;
+            let start = now - if last { 25 * 60 } else { (14 - block) * 3600 };
+            for (time, new) in [
+                (start, 0),
+                (start + 300, if last { 200_000 } else { 30_000 }),
+            ] {
+                let time = DateTime::from_timestamp(time, 0).context("Invalid time")?;
+                let height = 849_987 + block as u32;
+                let buckets = (70..400).step_by(10).map(|b| (b, 10_000 + new)).collect();
+                let snapshot = MempoolSnapshot::new(height, time, buckets);
+
+                let date_dir = self
+                    .data_dir
+                    .path()
+                    .join(time.format("%Y-%m-%d").to_string());
+                std::fs::create_dir_all(&date_dir)?;
+                let name = format!("{height}_{timestamp}.json", timestamp = time.timestamp());
+                std::fs::write(date_dir.join(name), serde_json::to_string(&snapshot)?)?;
+            }
         }
+        Ok(())
     }
 
     /// Start the server process
@@ -34,6 +67,8 @@ impl ServerManager {
             port = self.port
         );
 
+        self.write_history()?;
+
         // Start the server process with CLI arguments
         let mut cmd = Command::new(&self.binary_path);
         cmd.arg("--port")
@@ -41,7 +76,7 @@ impl ServerManager {
             .arg("--host")
             .arg("127.0.0.1")
             .arg("--data-dir")
-            .arg(self.data_dir.join("mempool"))
+            .arg(self.data_dir.path())
             .arg("--test-mode")
             .arg("--use-mock-data")
             .arg("--log-filter")
@@ -87,9 +122,9 @@ impl ServerManager {
         reqwest::get(&url).await.is_ok()
     }
 
-    /// Wait for server to be ready
+    /// Wait until the server has fees
     async fn wait_for_ready(&self) -> Result<()> {
-        let url = format!("http://127.0.0.1:{port}/health", port = self.port);
+        let url = format!("http://127.0.0.1:{port}/fees", port = self.port);
         let max_wait = Duration::from_secs(30);
         let check_interval = Duration::from_millis(500);
 
