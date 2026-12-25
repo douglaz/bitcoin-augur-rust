@@ -48,12 +48,7 @@ impl SnapshotStore {
             timestamp = snapshot.timestamp.as_second()
         ));
 
-        // Write under another name first, so that a crash never leaves half a snapshot.
-        let temporary_path = file_path.with_extension("json.tmp");
-        let mut file = File::create(&temporary_path)?;
-        file.write_all(serde_json::to_string_pretty(snapshot)?.as_bytes())?;
-        file.sync_all()?;
-        fs::rename(&temporary_path, &file_path)?;
+        write_whole(&file_path, &serde_json::to_string_pretty(snapshot)?)?;
 
         debug!("Saved snapshot to: {path}", path = file_path.display());
 
@@ -135,10 +130,14 @@ impl SnapshotStore {
                 if let Some(dir_name) = path.file_name().and_then(|n| n.to_str()) {
                     if let Ok(dir_date) = Date::strptime("%Y-%m-%d", dir_name) {
                         if dir_date < cutoff_date {
-                            // Delete old directory
-                            fs::remove_dir_all(&path)?;
-                            deleted_count += 1;
-                            info!("Deleted old snapshot directory: {dir_name}");
+                            // One that can't be deleted must not keep all the others.
+                            match fs::remove_dir_all(&path) {
+                                Ok(()) => {
+                                    deleted_count += 1;
+                                    info!("Deleted old snapshot directory: {dir_name}");
+                                }
+                                Err(e) => warn!("Failed to delete {dir_name}: {e}"),
+                            }
                         }
                     }
                 }
@@ -159,6 +158,27 @@ impl SnapshotStore {
             None
         }
     }
+}
+
+/// Writes under another name first, so that a crash or a full disk never leaves half a file.
+fn write_whole(path: &Path, contents: &str) -> std::io::Result<()> {
+    let temporary_path = path.with_extension("json.tmp");
+    let written = File::create(&temporary_path)
+        .and_then(|mut file| {
+            file.write_all(contents.as_bytes())?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&temporary_path, path));
+    if written.is_err() {
+        // On a full disk every collection would leave another one.
+        if let Err(e) = fs::remove_file(&temporary_path) {
+            debug!(
+                "Failed to remove {path}: {e}",
+                path = temporary_path.display()
+            );
+        }
+    }
+    written
 }
 
 fn utc_date(time: Timestamp) -> Date {
@@ -262,6 +282,17 @@ mod tests {
     }
 
     #[test]
+    fn a_snapshot_that_cannot_be_saved_leaves_nothing_behind() {
+        let (store, dir) = store();
+        let time = time("2026-06-15T12:00:00Z");
+        let day = dir.path().join("2026-06-15");
+        // No file can take the place of a folder.
+        fs::create_dir_all(day.join(format!("100_{}.json", time.as_second()))).unwrap();
+        assert!(store.save_snapshot(&snapshot(100, time)).is_err());
+        assert_eq!(fs::read_dir(&day).unwrap().count(), 1);
+    }
+
+    #[test]
     fn files_of_earlier_versions_still_load() {
         let (store, dir) = store();
         let day = dir.path().join("2026-04-17");
@@ -302,6 +333,28 @@ mod tests {
         assert_eq!(heights(left), [2, 0]);
         assert_eq!(store.cleanup_old_snapshots(i64::MAX).unwrap(), 0);
         assert!(dir.path().join("not-a-date").exists());
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_deleted_does_not_keep_the_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let (store, dir) = store();
+        let path = |day: usize| dir.path().join(format!("2020-01-{day:02}"));
+        let set_mode = |day: usize, mode: u32| {
+            fs::set_permissions(path(day), fs::Permissions::from_mode(mode)).unwrap();
+        };
+        for day in 1..=20 {
+            fs::create_dir(path(day)).unwrap();
+            fs::write(path(day).join("file"), "").unwrap();
+        }
+        (1..=10).for_each(|day| set_mode(day, 0o500));
+        let result = store.cleanup_old_snapshots(2);
+        // So that the test can remove them
+        (1..=10)
+            .filter(|day| path(*day).exists())
+            .for_each(|day| set_mode(day, 0o700));
+        assert!(result.unwrap() >= 10);
+        assert!((11..=20).all(|day| !path(day).exists()));
     }
 
     #[test]
