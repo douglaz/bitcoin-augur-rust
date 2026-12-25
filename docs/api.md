@@ -68,6 +68,11 @@ answer is a `503` error; try again.
 A value that is not a number, or a missing one, gets a `400` with plain text. An unknown path gets a `404` without a body.
 Messages never hold addresses, paths or credentials.
 
+## Connections
+
+The server speaks HTTP/1.1. It serves 400 connections at once, and more have to wait. It closes a connection on which no complete
+request has come for 75 seconds.
+
 ## Access
 
 There is no login, and any website may read the API, because fee quotes are public data. Set

@@ -262,6 +262,8 @@ dependencies = [
  "clap",
  "config",
  "dirs",
+ "hyper",
+ "hyper-util",
  "jiff",
  "pretty_assertions",
  "reqwest",
