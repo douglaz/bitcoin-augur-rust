@@ -1,7 +1,6 @@
 //! The HTTP API must serve what Block's Augur 0.3.3 answers for the same snapshots.
 
-#[path = "../../bitcoin-augur/tests/reference/scenarios.rs"]
-mod scenarios;
+mod common;
 
 use axum::http::StatusCode;
 use bitcoin_augur::{FeeEstimator, MempoolSnapshot};
@@ -9,6 +8,7 @@ use bitcoin_augur_server::bitcoin::{BitcoinClient, MockBitcoinClient};
 use bitcoin_augur_server::persistence::SnapshotStore;
 use bitcoin_augur_server::server::create_app;
 use bitcoin_augur_server::service::MempoolCollector;
+use common::{recorded, store_history};
 use jiff::Timestamp;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -16,61 +16,37 @@ use std::time::Duration;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
-const ANSWERS: &str = include_str!("../../bitcoin-augur/tests/reference/answers-0.3.3.tsv");
+const HOUR: i64 = 60 * 60;
+const DAY: i64 = 24 * HOUR;
 
-/// The recorded answers in the format of the API. Targets without any quote are left out.
-fn recorded(floor: &str, id: &str) -> Value {
-    let mut estimates = json!({});
-    for line in ANSWERS.lines() {
-        let fields: Vec<&str> = line.split('\t').collect();
-        if fields[..2] != [floor, id] {
-            continue;
-        }
-        let quotes = ["0.05", "0.20", "0.50", "0.80", "0.95"]
-            .iter()
-            .zip(&fields[3..]);
-        for (probability, fee) in quotes {
-            if let Ok(fee) = fee.parse::<f64>() {
-                estimates[fields[2]]["probabilities"][probability]["fee_rate"] =
-                    json!((fee * 1e4).round() / 1e4);
-            }
-        }
-    }
-    estimates
+fn now() -> i64 {
+    Timestamp::now().as_second()
 }
 
 struct Server {
     app: axum::Router,
     target: Option<f64>,
+    store: SnapshotStore,
     _data: TempDir,
 }
 
 impl Server {
-    /// A server that finds a recorded history on disk, ending `seconds_ago`.
-    async fn new(id: &str, floor: f64, seconds_ago: i64) -> anyhow::Result<Self> {
+    /// A server that finds a recorded history on disk, ending at `end`.
+    async fn new(id: &str, floor: f64, end: i64) -> anyhow::Result<Self> {
         let data = TempDir::new()?;
         let store = SnapshotStore::new(data.path())?;
-        let scenario = scenarios::all().into_iter().find(|s| s.id == id).unwrap();
-        let end = Timestamp::now().as_millisecond() / 1000 * 1000 - seconds_ago * 1000;
-        let shift = end - scenario.snapshots.last().unwrap().time_ms;
-        for snapshot in &scenario.snapshots {
-            let mut snapshot = snapshot.clone();
-            snapshot.time_ms += shift;
-            store.save_snapshot(&snapshot.to_mempool_snapshot())?;
-        }
-        if seconds_ago > 0 {
-            store.save_snapshot(&MempoolSnapshot::empty(900_000, Timestamp::now()))?;
-        }
+        let target = store_history(&store, id, end)?;
         let collector = Arc::new(MempoolCollector::new(
             BitcoinClient::Mock(MockBitcoinClient::new()),
-            store,
+            SnapshotStore::new(data.path())?,
             FeeEstimator::new().with_min_fee_rate(floor)?,
             Duration::from_secs(30),
         ));
         collector.load_history(true).await?;
         Ok(Self {
             app: create_app(collector),
-            target: scenario.target,
+            target,
+            store,
             _data: data,
         })
     }
@@ -91,7 +67,7 @@ async fn fees_are_the_recorded_answers() -> anyhow::Result<()> {
     for (id, floor, name) in [("congested-0", 1.0, "1.0"), ("subsat-0", 0.1, "0.1")] {
         let expected = recorded(name, id);
         assert_eq!(expected.as_object().unwrap().len(), 11);
-        let (status, body) = Server::new(id, floor, 0).await?.get("/fees").await?;
+        let (status, body) = Server::new(id, floor, now()).await?.get("/fees").await?;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["estimates"], expected, "{id}");
         assert!(body["mempool_update_time"].is_string());
@@ -101,12 +77,19 @@ async fn fees_are_the_recorded_answers() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn fees_for_a_target_are_the_recorded_answers() -> anyhow::Result<()> {
-    let server = Server::new("congested-3", 1.0, 0).await?;
+    let server = Server::new("congested-3", 1.0, now()).await?;
     let target = server.target.unwrap();
     let (status, body) = server.get(&format!("/fees/target/{target}")).await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["estimates"], recorded("1.0", "congested-3"));
 
+    for accepted in ["3", "144"] {
+        let (status, body) = server.get(&format!("/fees/target/{accepted}")).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body["estimates"][accepted].is_object(), "{body}");
+    }
+    let (status, _) = server.get("/fees/target/six").await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     for refused in ["144.5", "145", "400", "2.9", "0", "-1", "NaN", "inf"] {
         let (status, body) = server.get(&format!("/fees/target/{refused}")).await?;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
@@ -117,21 +100,8 @@ async fn fees_for_a_target_are_the_recorded_answers() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn historical_fees_are_the_recorded_answers() -> anyhow::Result<()> {
-    let hours = 5 * 3600;
-    let server = Server::new("congested-0", 1.0, hours).await?;
-    let time = Timestamp::now().as_second() - hours;
-    let (status, body) = server
-        .get(&format!("/historical_fee?timestamp={time}"))
-        .await?;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["estimates"], recorded("1.0", "congested-0"));
-    Ok(())
-}
-
-#[tokio::test]
 async fn no_fee_is_quoted_from_a_single_snapshot() -> anyhow::Result<()> {
-    let server = Server::new("single-0", 1.0, 0).await?;
+    let server = Server::new("single-0", 1.0, now()).await?;
     for path in ["/fees", "/fees/target/6"] {
         let (status, body) = server.get(path).await?;
         assert_eq!(status, StatusCode::OK);
@@ -141,27 +111,56 @@ async fn no_fee_is_quoted_from_a_single_snapshot() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn historical_fees_need_a_time_with_data() -> anyhow::Result<()> {
-    let server = Server::new("busy-0", 1.0, 0).await?;
-    let now = Timestamp::now().as_second();
-    for (query, expected) in [
-        (String::new(), StatusCode::BAD_REQUEST),
-        (format!("?timestamp={}", i64::MAX), StatusCode::BAD_REQUEST),
-        (
-            format!("?timestamp={}", now + 3600),
-            StatusCode::BAD_REQUEST,
-        ),
-        (
-            format!("?timestamp={}", now - 400 * 86400),
-            StatusCode::BAD_REQUEST,
-        ),
-        (
-            format!("?timestamp={}", now - 30 * 86400),
-            StatusCode::NOT_FOUND,
-        ),
+async fn past_fees_come_from_the_day_before_the_requested_time() -> anyhow::Result<()> {
+    let end = now() - 3 * DAY;
+    let server = Server::new("congested-0", 1.0, end).await?;
+    // One snapshot just before that day and one just after the requested time, both from a very
+    // different mempool. Either would change the fees.
+    for time in [end - DAY - 1, end + 2] {
+        let buckets = [(900, 4_000_000_000)].into();
+        let snapshot = MempoolSnapshot::new(900_000, Timestamp::from_second(time)?, buckets);
+        server.store.save_snapshot(&snapshot)?;
+    }
+    for time in [end, end + 1] {
+        let (status, body) = server
+            .get(&format!("/historical_fee?timestamp={time}"))
+            .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["estimates"], recorded("1.0", "congested-0"));
+        let shown = format!("{:.3}", Timestamp::from_second(end)?);
+        assert_eq!(body["mempool_update_time"], shown);
+        assert_eq!(body.get("stale"), None);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn past_fees_need_a_time_with_data_in_the_last_year() -> anyhow::Result<()> {
+    let server = Server::new("busy-0", 1.0, now()).await?;
+    let (bad, missing) = (StatusCode::BAD_REQUEST, StatusCode::NOT_FOUND);
+    for (time, expected, message) in [
+        (now(), StatusCode::OK, None),
+        (now() + 60, bad, Some("future")),
+        (i64::MAX, bad, Some("future")),
+        (now() - 20 * DAY, missing, Some("No historical data")),
+        (now() - 365 * DAY + 60, missing, Some("No historical data")),
+        (now() - 365 * DAY - 1, bad, Some("too far in the past")),
+        (i64::MIN, bad, Some("too far in the past")),
     ] {
+        let (status, body) = server
+            .get(&format!("/historical_fee?timestamp={time}"))
+            .await?;
+        assert_eq!(status, expected, "{time}");
+        if let Some(message) = message {
+            assert!(
+                body["message"].as_str().unwrap().contains(message),
+                "{body}"
+            );
+        }
+    }
+    for query in ["", "?timestamp=", "?timestamp=noon", "?timestamp=1.5"] {
         let (status, _) = server.get(&format!("/historical_fee{query}")).await?;
-        assert_eq!(status, expected, "{query}");
+        assert_eq!(status, bad, "{query}");
     }
     Ok(())
 }

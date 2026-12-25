@@ -221,46 +221,45 @@ impl Ord for OrderedFloat {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_empty_fee_estimate() {
-        let estimate = FeeEstimate::empty(Timestamp::now());
-        assert!(estimate.estimates.is_empty());
-        assert_eq!(estimate.get_fee_rate(6, 0.95), None);
+    fn estimate(targets: &[(u32, &[(f64, f64)])]) -> FeeEstimate {
+        let target = |&(blocks, fees): &(u32, &[(f64, f64)])| {
+            let fees = fees.iter().map(|&(p, fee)| (OrderedFloat(p), fee));
+            (blocks, BlockTarget::new(blocks, fees.collect()))
+        };
+        FeeEstimate::new(targets.iter().map(target).collect(), Timestamp::now())
     }
 
     #[test]
-    fn test_get_fee_rate() {
-        let mut probabilities = BTreeMap::new();
-        probabilities.insert(OrderedFloat(0.5), 5.0);
-        probabilities.insert(OrderedFloat(0.95), 10.0);
-
-        let block_target = BlockTarget::new(6, probabilities);
-
-        let mut estimates = BTreeMap::new();
-        estimates.insert(6, block_target);
-
-        let fee_estimate = FeeEstimate::new(estimates, Timestamp::now());
-
-        assert_eq!(fee_estimate.get_fee_rate(6, 0.5), Some(5.0));
-        assert_eq!(fee_estimate.get_fee_rate(6, 0.95), Some(10.0));
-        assert_eq!(fee_estimate.get_fee_rate(6, 0.8), None);
-        assert_eq!(fee_estimate.get_fee_rate(3, 0.5), None);
-        assert_eq!(fee_estimate.get_fee_rate(6, f64::NAN), None);
+    fn quotes_are_found_by_target_and_confidence() {
+        let estimate = estimate(&[(3, &[(0.95, 10.0)]), (6, &[(0.5, 5.0), (0.95, 7.25)])]);
+        assert_eq!(estimate.get_fee_rate(6, 0.5), Some(5.0));
+        assert_eq!(estimate.get_fee_rate(6, 0.95), Some(7.25));
+        for (blocks, probability) in [(6, 0.8), (3, 0.5), (9, 0.95), (6, f64::NAN)] {
+            assert_eq!(estimate.get_fee_rate(blocks, probability), None);
+        }
+        assert_eq!(estimate.get_estimates_for_target(3).unwrap().blocks, 3);
+        assert_eq!(estimate.get_available_confidence_levels(), [0.5, 0.95]);
+        let table = [
+            "Blocks    \t50.0%     \t95.0%     ",
+            "         3\t-         \t   10.0000",
+            "         6\t    5.0000\t    7.2500",
+            "",
+        ];
+        assert_eq!(estimate.to_string(), table.join("\n"));
     }
 
     #[test]
-    fn test_get_nearest_block_target() {
-        let mut estimates = BTreeMap::new();
-        estimates.insert(3, BlockTarget::new(3, BTreeMap::new()));
-        estimates.insert(6, BlockTarget::new(6, BTreeMap::new()));
-        estimates.insert(12, BlockTarget::new(12, BTreeMap::new()));
+    fn the_nearest_target_is_found() {
+        let estimate = estimate(&[(3, &[]), (6, &[]), (12, &[])]);
+        for (asked, nearest) in [(6, 6), (7, 6), (10, 12), (1, 3), (u32::MAX, 12)] {
+            assert_eq!(estimate.get_nearest_block_target(asked), Some(nearest));
+        }
+    }
 
-        let fee_estimate = FeeEstimate::new(estimates, Timestamp::now());
-
-        assert_eq!(fee_estimate.get_nearest_block_target(6), Some(6));
-        assert_eq!(fee_estimate.get_nearest_block_target(7), Some(6));
-        assert_eq!(fee_estimate.get_nearest_block_target(10), Some(12));
-        assert_eq!(fee_estimate.get_nearest_block_target(1), Some(3));
-        assert_eq!(fee_estimate.get_nearest_block_target(u32::MAX), Some(12));
+    #[test]
+    fn numbers_that_are_equal_are_one_confidence_level() {
+        assert!(OrderedFloat(0.0) == OrderedFloat(-0.0));
+        assert!(OrderedFloat(0.5) < OrderedFloat(0.95));
+        assert!(OrderedFloat(f64::NAN) != OrderedFloat(0.5));
     }
 }

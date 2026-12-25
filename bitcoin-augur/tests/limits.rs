@@ -140,6 +140,16 @@ fn a_fee_rate_between_two_buckets_goes_to_the_even_one() {
     assert_eq!(snapshot.bucketed_weights.keys().next(), Some(&384));
 }
 
+#[test]
+fn a_transaction_without_a_fee_or_a_weight_is_not_counted() {
+    let transactions = vec![
+        MempoolTransaction::new(400, 0),
+        MempoolTransaction::new(0, 400),
+    ];
+    let snapshot = MempoolSnapshot::from_transactions(transactions, 900_000, start());
+    assert_eq!(snapshot.bucket_count(), 0);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(100))]
 

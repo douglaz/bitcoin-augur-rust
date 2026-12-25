@@ -14,9 +14,9 @@ impl MockBitcoinClient {
     pub async fn get_height_and_mempool(&self) -> Result<(u32, Vec<MempoolTransaction>), RpcError> {
         // Return mock block height and some simple transactions
         let transactions = vec![
-            MempoolTransaction::new(2000, 2000), // 1 sat/vB
-            MempoolTransaction::new(2000, 4000), // 2 sat/vB
-            MempoolTransaction::new(2000, 6000), // 3 sat/vB
+            MempoolTransaction::new(2000, 2000), // 4 sat/vB
+            MempoolTransaction::new(2000, 4000), // 8 sat/vB
+            MempoolTransaction::new(2000, 6000), // 12 sat/vB
         ];
         Ok((850000, transactions))
     }
