@@ -313,87 +313,54 @@ mod tests {
 
     #[test]
     fn flag_wins_over_environment_over_file_over_default() {
-        let bitcoin_url = [
+        let urls = [
             "http://localhost:8332",
             "http://f:1",
             "http://e:1",
             "http://c:1",
         ];
-        let log = [
+        let filters = [
             "bitcoin_augur_server=info,bitcoin_augur=info",
             "warn",
             "error",
-            "trace",
+            "off",
         ];
-        for (key, flag, variable, values) in [
-            (
-                "server.host",
-                "--host",
-                "AUGUR_SERVER_HOST",
-                ["0.0.0.0", "f", "e", "c"],
-            ),
-            (
-                "server.port",
-                "--port",
-                "AUGUR_SERVER_PORT",
-                ["8080", "1", "2", "3"],
-            ),
-            (
-                "bitcoin_rpc.url",
-                "--rpc-url",
-                "AUGUR_BITCOIN_RPC_URL",
-                bitcoin_url,
-            ),
+        let rates = ["1.0", "0.1", "0.2", "0.3"];
+        // A switch can only be turned on by its flag.
+        let switch = ["false", "true", "false", "true"];
+        for (key, flag, values) in [
+            ("server.host", "--host", ["0.0.0.0", "f", "e", "c"]),
+            ("server.port", "--port", ["8080", "1", "2", "3"]),
+            ("bitcoin_rpc.url", "--rpc-url", urls),
             (
                 "bitcoin_rpc.connect_timeout_secs",
                 "--rpc-connect-timeout-secs",
-                "AUGUR_BITCOIN_RPC_CONNECT_TIMEOUT_SECS",
                 ["10", "1", "2", "3"],
             ),
             (
                 "bitcoin_rpc.timeout_secs",
                 "--rpc-timeout-secs",
-                "AUGUR_BITCOIN_RPC_TIMEOUT_SECS",
                 ["120", "1", "2", "3"],
             ),
             (
                 "persistence.data_directory",
                 "--data-dir",
-                "AUGUR_PERSISTENCE_DATA_DIRECTORY",
                 ["mempool_data", "f", "e", "c"],
             ),
             (
                 "persistence.cleanup_days",
                 "--cleanup-days",
-                "AUGUR_PERSISTENCE_CLEANUP_DAYS",
                 ["30", "0", "2", "3"],
             ),
-            (
-                "collector.min_fee_rate",
-                "--min-fee-rate",
-                "AUGUR_COLLECTOR_MIN_FEE_RATE",
-                ["1.0", "0.1", "0.2", "0.3"],
-            ),
-            ("log.filter", "--log-filter", "RUST_LOG", log),
-            ("log.filter", "--log-filter", "AUGUR_LOG_FILTER", log),
+            ("persistence.init_from_store", "--init-from-store", switch),
+            ("collector.min_fee_rate", "--min-fee-rate", rates),
+            ("test_mode.enabled", "--test-mode", switch),
+            ("log.filter", "--log-filter", filters),
         ] {
-            check_order(key, flag, variable, values);
+            let variable = format!("AUGUR_{}", key.replace('.', "_").to_uppercase());
+            check_order(key, flag, &variable, values);
         }
-        // A switch can only be turned on by its flag.
-        for (key, flag, variable) in [
-            (
-                "test_mode.enabled",
-                "--test-mode",
-                "AUGUR_TEST_MODE_ENABLED",
-            ),
-            (
-                "persistence.init_from_store",
-                "--init-from-store",
-                "AUGUR_PERSISTENCE_INIT_FROM_STORE",
-            ),
-        ] {
-            check_order(key, flag, variable, ["false", "true", "false", "true"]);
-        }
+        check_order("log.filter", "--log-filter", "RUST_LOG", filters);
         // The flag counts in seconds.
         let interval = |flags: &[&str], env: &[(&str, &str)], yaml| {
             load(flags, env, yaml).unwrap().interval.as_millis()

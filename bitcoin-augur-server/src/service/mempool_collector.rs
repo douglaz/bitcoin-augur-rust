@@ -1,4 +1,3 @@
-use anyhow::Context;
 use bitcoin_augur::{AugurError, FeeEstimate, FeeEstimator, MempoolSnapshot};
 use chrono::{DateTime, Utc};
 use std::sync::Arc;
@@ -243,10 +242,10 @@ impl MempoolCollector {
             interval.tick().await;
             let this = self.clone();
             let cleanup = move || this.snapshot_store.cleanup_old_snapshots(days_to_keep);
-            match spawn_blocking(cleanup).await.context("Task failed") {
-                Ok(Ok(deleted)) => info!("Deleted {deleted} old snapshot directories"),
-                Ok(Err(e)) => error!("Cleanup failed: {e}"),
-                Err(e) => error!("Cleanup failed: {e:#}"),
+            let deleted = spawn_blocking(cleanup).await.map_err(CollectorError::from);
+            match deleted.and_then(|deleted| Ok(deleted?)) {
+                Ok(deleted) => info!("Deleted {deleted} old snapshot directories"),
+                Err(e) => error!("Cleanup failed: {e}"),
             }
         }
     }
