@@ -104,6 +104,31 @@ fn the_order_of_custom_settings_does_not_matter() {
 }
 
 #[test]
+fn custom_time_windows_change_a_quote() {
+    // The first eight hours are quiet. A window that ends before them sees only the busy end.
+    let history: Vec<_> = (0..120)
+        .map(|i| {
+            let new = if i < 96 { 10_000 } else { 3_000_000 };
+            let buckets = [(100, 5_000_000 + i % 2 * new)].into();
+            let time = start() + Duration::minutes(5 * i as i64);
+            MempoolSnapshot::new(900_000 + i as u32 / 2, time, buckets)
+        })
+        .collect();
+    let quote = |short, long| {
+        FeeEstimator::with_config(vec![0.5], vec![72.0], short, long)
+            .unwrap()
+            .calculate_estimates(&history, None)
+            .unwrap()
+            .get_fee_rate(72, 0.5)
+    };
+    let defaults = quote(Duration::minutes(30), Duration::hours(24));
+    assert!(quote(Duration::minutes(30), Duration::hours(1)) > defaults);
+    assert!(quote(Duration::hours(10), Duration::hours(24)) < defaults);
+    // No two snapshots of one block fit in a minute.
+    assert_eq!(quote(Duration::minutes(1), Duration::hours(24)), None);
+}
+
+#[test]
 fn a_fee_rate_between_two_buckets_goes_to_the_even_one() {
     // Exactly 384.5 in 64-bit arithmetic. Block's 0.3.3 says bucket 384.
     let transaction = MempoolTransaction::new(1_932_643, 22_591_961);
