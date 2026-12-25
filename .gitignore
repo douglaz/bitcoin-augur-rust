@@ -2,6 +2,9 @@
 /target/
 **/*.rs.bk
 
+# Lean
+/formal/.lake/
+
 # Nix
 result
 result-*
