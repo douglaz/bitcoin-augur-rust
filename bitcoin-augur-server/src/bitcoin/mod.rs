@@ -5,5 +5,5 @@ mod rpc_client;
 mod traits;
 
 pub use mock_client::MockBitcoinClient;
-pub use rpc_client::{BitcoinRpcClient, BitcoinRpcConfig, RpcError};
+pub use rpc_client::{BitcoinRpcClient, BitcoinRpcConfig, RpcAuth, RpcError};
 pub use traits::{BitcoinClient, BitcoinRpc};

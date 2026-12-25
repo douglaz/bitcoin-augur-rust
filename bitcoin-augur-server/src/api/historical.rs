@@ -129,20 +129,14 @@ pub async fn get_historical_fee(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bitcoin::{BitcoinRpcClient, BitcoinRpcConfig};
+    use crate::bitcoin::{BitcoinClient, MockBitcoinClient};
     use crate::persistence::SnapshotStore;
     use bitcoin_augur::FeeEstimator;
     use tempfile::TempDir;
 
     async fn create_test_collector() -> Arc<MempoolCollector> {
         let temp_dir = TempDir::new().unwrap();
-        let config = BitcoinRpcConfig {
-            url: "http://localhost:8332".to_string(),
-            username: "test".to_string(),
-            password: "test".to_string(),
-        };
-
-        let bitcoin_client = crate::bitcoin::BitcoinClient::Real(BitcoinRpcClient::new(config));
+        let bitcoin_client = BitcoinClient::Mock(MockBitcoinClient::new());
         let snapshot_store = SnapshotStore::new(temp_dir.path()).unwrap();
         let fee_estimator = FeeEstimator::new();
 

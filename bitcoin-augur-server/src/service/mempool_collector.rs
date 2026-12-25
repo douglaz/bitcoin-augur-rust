@@ -223,11 +223,4 @@ impl MempoolCollector {
         info!("Deleted {deleted} old snapshot directories");
         Ok(deleted)
     }
-
-    /// Tests the Bitcoin RPC connection
-    #[allow(dead_code)]
-    pub async fn test_connection(&self) -> Result<(), CollectorError> {
-        self.bitcoin_client.test_connection().await?;
-        Ok(())
-    }
 }

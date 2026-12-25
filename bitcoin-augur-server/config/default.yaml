@@ -1,27 +1,35 @@
-# Default configuration for Bitcoin Augur Server
+# The defaults of the Bitcoin Augur Server. docs/configuration.md explains every setting.
+# An unknown key is an error. An empty value counts as not set.
 
-# HTTP server settings
 server:
   host: "0.0.0.0"
   port: 8080
 
-# Bitcoin Core RPC settings
 bitcoin_rpc:
   url: "http://localhost:8332"
-  # Username and password can be set via environment variables:
-  # AUGUR_BITCOIN_RPC_USERNAME or BITCOIN_RPC_USERNAME
-  # AUGUR_BITCOIN_RPC_PASSWORD or BITCOIN_RPC_PASSWORD
+  # Set either a username and a password or a cookie file. Without any of them the cookie file of
+  # the local node is used, ~/.bitcoin/.cookie. AUGUR_BITCOIN_RPC_PASSWORD keeps the password out
+  # of this file.
   username: ""
   password: ""
+  cookie_file: ""
+  connect_timeout_secs: 10
+  # Limit for a whole answer. A full mempool takes Bitcoin Core a while.
+  timeout_secs: 120
 
-# Persistence settings
 persistence:
-  # Directory for storing mempool snapshots
   data_directory: "mempool_data"
-  # Number of days to keep old snapshots
   cleanup_days: 30
+  # Serve fees from stored snapshots until the first collection
+  init_from_store: false
 
-# Mempool collector settings
 collector:
-  # How often to collect mempool data (milliseconds)
-  interval_ms: 30000  # 30 seconds
+  interval_ms: 30000
+  # Lowest fee rate to count and to quote, in sat/vB
+  min_fee_rate: 1.0
+
+test_mode:
+  enabled: false
+
+log:
+  filter: "bitcoin_augur_server=info,bitcoin_augur=info"
