@@ -1,0 +1,45 @@
+# Changelog
+
+Versions follow [Semantic Versioning](https://semver.org). Before 1.0, a new minor version may need changes from its users.
+
+## 0.1.0
+
+The first release: a server that estimates Bitcoin fees from the mempool history of a Bitcoin Core node, and the library it uses.
+
+### What it does
+
+- Estimates the fee rate for a confirmation within 3 to 144 blocks, at 5%, 20%, 50%, 80% and 95% confidence. For the same snapshots the quotes equal those of Block's Augur 0.3.3, except as described below.
+- Keeps 30 days of snapshots on disk and answers which fees it would have quoted in the past.
+- `/health` and `"stale": true` tell when the node fails and the fees are too old to trust.
+- Comes as a static Linux binary, and as a container image that holds nothing else and does not run as root.
+
+### How it differs from Block's version
+
+It gives no quote or an error where Block's answer can't be right: for more than 144 blocks, when no fee rate is high enough at the inflow of the last 30 minutes, and when no block is certain enough in the time asked for. The [implementation notes](https://github.com/douglaz/bitcoin-augur-rust/blob/v0.1.0/IMPLEMENTATION_NOTES.md) list every difference.
+
+### Known limits
+
+- Nobody has tested here how often transactions at these fees really confirm in time.
+- There is no build for `arm64`, only for `x86_64` Linux.
+- The server has no login, and any website may read it. Without `server.host` it listens on all network interfaces.
+
+### If you used an image from before this release
+
+Images used to be published from every change on master, as `latest`, `master`, a date or a commit. Now there are only the tags of releases, and `latest` is the newest one.
+
+- **Settings:** a flag wins over the environment, the environment over the file, and the file over the default. Before, the defaults of the flags replaced most of the file. A setting in your file that had no effect until now has one.
+- **User:** the server runs as user and group 65532, not as root.
+- **Data folder:** snapshots are in `/data/mempool_data`, not in `/mempool_data`. The new user must own them. To keep those in a volume called `old-volume`, run this once and then mount it with `--volume old-volume:/data/mempool_data`:
+
+  ```sh
+  docker run --rm --volume old-volume:/old alpine chown -R 65532:65532 /old
+  ```
+
+- **Configuration file:** `augur.toml`, `augur.yaml` and `augur.json` are looked for in `/data`, not in `/`.
+- **Tools:** there is no shell, `curl`, `bitcoin-cli` or anything else in the image. A health check that ran `curl` must become `/bin/bitcoin-augur-server --health-check`, which the image already does by itself.
+- **Errors at the start:** the server stops at an unknown key in the file, a value it can't use, or a node on another machine without a login. Before, it ignored these or went on without fees.
+- **Errors in answers:**
+  - `/health` answers 503 when the fees can't be trusted. Before, it always said `OK`.
+  - More than 144 blocks is a 400 error. Before, up to 1000 were accepted.
+  - A new server has no quotes until its second collection. Before, it answered with the lowest fee rate.
+  - Too many calculations at once are a 503 error.
