@@ -1,6 +1,5 @@
 [workspace]
-members = ["bitcoin-augur", "bitcoin-augur-server", "bitcoin-augur-regression-tests"]
-exclude = ["fuzz"]
+members = ["bitcoin-augur", "bitcoin-augur-server"]
 resolver = "2"
 
 [workspace.package]
@@ -34,7 +33,6 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 
 # Configuration
 config = { version = "0.14", features = ["yaml"] }
-serde_yaml = "0.9"
 
 # Logging
 tracing = "0.1"
@@ -43,9 +41,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 # Testing
 proptest = "1.8"
 criterion = { version = "0.5", features = ["html_reports"] }
-
-# For static builds
-openssl = { version = "0.10", features = ["vendored"] }
 
 [profile.release]
 opt-level = 3
