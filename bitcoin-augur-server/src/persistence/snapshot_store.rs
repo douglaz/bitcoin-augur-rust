@@ -209,7 +209,9 @@ mod tests {
                 .save_snapshot(&snapshot((100 + hour) as u32, time))
                 .unwrap();
         }
+        // The hours before and after midnight, which are one local date west and east of UTC
         assert!(dir.path().join("2026-06-14/99_1781478000.json").is_file());
+        assert!(dir.path().join("2026-06-15/100_1781481600.json").is_file());
         for hour in -24..23 {
             let start = midnight + SignedDuration::from_hours(hour);
             let read = store
