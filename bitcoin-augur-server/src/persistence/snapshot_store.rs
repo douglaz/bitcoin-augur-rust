@@ -3,6 +3,7 @@ use jiff::{civil::Date, tz::Offset, Span, Timestamp, ToSpan};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use thiserror::Error;
 use tracing::{debug, info, warn};
 
@@ -19,6 +20,8 @@ pub enum PersistenceError {
 /// Manages persistent storage of mempool snapshots
 pub struct SnapshotStore {
     data_dir: PathBuf,
+    /// The network of the snapshots, once it is known
+    chain: OnceLock<String>,
 }
 
 impl SnapshotStore {
@@ -34,7 +37,30 @@ impl SnapshotStore {
             path = data_dir.display()
         );
 
-        Ok(Self { data_dir })
+        Ok(Self {
+            data_dir,
+            chain: OnceLock::new(),
+        })
+    }
+
+    /// The network that the data folder belongs to, from its file `chain`. A folder without that file
+    /// is given to `current`. The disk is only asked once.
+    pub fn chain(&self, current: &str) -> &str {
+        self.chain.get_or_init(|| {
+            let path = self.data_dir.join("chain");
+            let stored = fs::read_to_string(&path).map(|chain| chain.trim().to_string());
+            let stored = stored.or_else(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    write_whole(&path, current)?;
+                    return Ok(current.to_string());
+                }
+                Err(e)
+            });
+            stored.unwrap_or_else(|e| {
+                warn!("Can't tell the network of the stored snapshots: {e}");
+                current.to_string()
+            })
+        })
     }
 
     /// Saves a mempool snapshot to disk, as `YYYY-MM-DD/HEIGHT_UNIXTIME.json` by UTC date
@@ -290,6 +316,22 @@ mod tests {
         fs::create_dir_all(day.join(format!("100_{}.json", time.as_second()))).unwrap();
         assert!(store.save_snapshot(&snapshot(100, time)).is_err());
         assert_eq!(fs::read_dir(&day).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_folder_keeps_the_network_that_used_it_first() {
+        let (store, dir) = store();
+        assert_eq!(store.chain("signet"), "signet");
+        assert_eq!(store.chain("main"), "signet");
+        let restarted = || SnapshotStore::new(dir.path()).unwrap();
+        assert_eq!(restarted().chain("main"), "signet");
+        // Written by hand
+        fs::write(dir.path().join("chain"), "main\n").unwrap();
+        assert_eq!(restarted().chain("signet"), "main");
+        // A failing disk doesn't stop the fees.
+        fs::remove_file(dir.path().join("chain")).unwrap();
+        fs::create_dir(dir.path().join("chain")).unwrap();
+        assert_eq!(restarted().chain("signet"), "signet");
     }
 
     #[test]

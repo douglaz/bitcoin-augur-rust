@@ -6,6 +6,15 @@ use bitcoin_augur::MempoolTransaction;
 
 pub use rpc_client::{BitcoinRpcClient, BitcoinRpcConfig, RpcAuth, RpcError};
 
+/// What a node says about its mempool
+#[derive(Debug, PartialEq)]
+pub struct Mempool {
+    /// The network, such as `main` or `signet`
+    pub chain: String,
+    pub height: u32,
+    pub transactions: Vec<MempoolTransaction>,
+}
+
 /// Where the mempool comes from
 pub enum BitcoinClient {
     Real(BitcoinRpcClient),
@@ -14,15 +23,18 @@ pub enum BitcoinClient {
 }
 
 impl BitcoinClient {
-    /// Gets the current block height and all mempool transactions.
-    pub async fn get_height_and_mempool(&self) -> Result<(u32, Vec<MempoolTransaction>), RpcError> {
+    /// Gets the network, the current block height and all mempool transactions.
+    pub async fn get_mempool(&self) -> Result<Mempool, RpcError> {
         match self {
-            Self::Real(client) => client.get_height_and_mempool().await,
-            Self::Mock => {
+            Self::Real(client) => client.get_mempool().await,
+            Self::Mock => Ok(Mempool {
+                chain: "test mode".to_string(),
+                height: 850_000,
                 // 4, 8 and 12 sat/vB
-                let transactions = [2000, 4000, 6000].map(|fee| MempoolTransaction::new(2000, fee));
-                Ok((850_000, transactions.into()))
-            }
+                transactions: [2000, 4000, 6000]
+                    .map(|fee| MempoolTransaction::new(2000, fee))
+                    .into(),
+            }),
         }
     }
 }

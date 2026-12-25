@@ -75,9 +75,13 @@ impl Server {
 }
 
 fn mempool(entries: Value) -> ResponseTemplate {
+    mempool_on("main", entries)
+}
+
+fn mempool_on(chain: &str, entries: Value) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(json!([
         {
-            "result": {"blocks": 850_000, "initialblockdownload": false},
+            "result": {"chain": chain, "blocks": 850_000, "initialblockdownload": false},
             "error": null,
             "id": "height"
         },
@@ -111,6 +115,7 @@ async fn health_and_fees_tell_when_collections_fail() -> anyhow::Result<()> {
             (good.clone().set_delay(Duration::from_secs(60)), "in time"),
             (ResponseTemplate::new(401), "refused the credentials"),
             (mempool(json!({"a": {}})), "entries that can't be read"),
+            (mempool_on("signet", json!({})), "on another network"),
         ] {
             server.collect(&good).await;
             assert_eq!(server.get("/health").await?, (StatusCode::OK, json!("OK")));

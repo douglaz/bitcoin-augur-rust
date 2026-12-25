@@ -50,6 +50,12 @@ The server does not start with a setting it can't use. The error names the setti
 file, a named file that is missing, an interval or a time limit of 0, an interval of 30 minutes or more, with which there would
 never be a quote, and a negative number of days.
 
+## The data folder
+
+`persistence.data_directory` belongs to the network of the first node that was used with it, which is named in its file `chain`.
+With a node on another network, such as signet in place of the main one, nothing is collected and `/health` says why: fees from
+two networks would be wrong. Give each network a folder of its own.
+
 ## Credentials
 
 Use either a username and a password or a cookie file. The first place in the order above that has any of them decides
