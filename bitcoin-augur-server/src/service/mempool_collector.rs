@@ -310,4 +310,46 @@ mod tests {
             assert_eq!(history.last().unwrap().timestamp, time);
         }
     }
+
+    #[tokio::test]
+    async fn stored_fees_are_only_served_when_asked_for_and_there() {
+        for (stored, asked) in [(false, true), (true, false), (true, true)] {
+            let (collector, _dir) = collector();
+            if stored {
+                let snapshot = MempoolSnapshot::empty(1, Timestamp::now());
+                collector.snapshot_store.save_snapshot(&snapshot).unwrap();
+            }
+            collector.load_history(asked).await.unwrap();
+            let estimate = collector.get_latest_estimate().await;
+            assert_eq!(estimate.is_some(), stored && asked, "{stored} {asked}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fees_are_too_old_after_exactly_three_intervals() {
+        let (collector, _dir) = collector();
+        collector.collect().await;
+        tokio::time::advance(Duration::from_millis(89_999)).await;
+        assert_eq!(collector.problem().await, None);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert!(collector.problem().await.is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn old_snapshots_are_deleted_once_a_day() {
+        let (collector, _dir) = collector();
+        let time = Timestamp::now() - HISTORY * 40;
+        let store = &collector.snapshot_store;
+        let save = || store.save_snapshot(&MempoolSnapshot::empty(1, time));
+        let left = || store.get_snapshots(time, time).unwrap().len();
+        save().unwrap();
+        tokio::spawn(collector.clone().run_cleanup(30));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(left(), 0);
+        save().unwrap();
+        tokio::time::sleep(Duration::from_secs(23 * 60 * 60)).await;
+        assert_eq!(left(), 1);
+        tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+        assert_eq!(left(), 0);
+    }
 }
