@@ -59,6 +59,8 @@ Without any credentials the cookie file of a local node is used, `~/.bitcoin/.co
 with a node elsewhere the server does not start until credentials are set. The server reads a cookie file again for every
 collection, so the node may restart and the file may be missing at first.
 
+The server asks the node directly. It ignores proxy settings such as `HTTP_PROXY`, because the login would go to the proxy.
+
 Other users of the machine can see flags. Prefer the environment or a file for the password. Credentials in the URL are
 refused.
 

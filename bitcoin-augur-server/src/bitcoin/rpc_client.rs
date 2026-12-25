@@ -161,6 +161,8 @@ impl BitcoinRpcClient {
     /// Creates a new Bitcoin RPC client
     pub fn new(config: BitcoinRpcConfig) -> Result<Self, RpcError> {
         let client = Client::builder()
+            // Proxy settings in the environment would send the login to the proxy.
+            .no_proxy()
             .connect_timeout(config.connect_timeout)
             .timeout(config.timeout)
             .build()?;

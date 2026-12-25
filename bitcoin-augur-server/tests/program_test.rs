@@ -155,6 +155,8 @@ fn stops_while_the_node_and_a_client_are_silent(signal: &str) -> anyhow::Result<
     let env = [
         ("AUGUR_BITCOIN_RPC_USERNAME", "u"),
         ("AUGUR_BITCOIN_RPC_URL", &url),
+        // The login must never go to a proxy, so the call below comes to the node all the same.
+        ("http_proxy", "http://127.0.0.1:9"),
     ];
     let mut server = Server::start(TempDir::new()?, &[], &env)?;
 
