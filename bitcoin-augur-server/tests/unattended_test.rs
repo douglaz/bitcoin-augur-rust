@@ -176,7 +176,7 @@ async fn silent_clients_are_limited_and_closed() -> anyhow::Result<()> {
     late.read_to_string(&mut answer).await?;
     assert!(answer.starts_with("HTTP/1.0 503 "), "{answer}");
     // It waited until the server closed a silent one. The clock of the test jumps ahead.
-    assert!(start.elapsed() >= Duration::from_secs(60));
+    assert!(start.elapsed() >= Duration::from_secs(30));
     for mut client in silent {
         let mut rest = Vec::new();
         let closed = client.read_to_end(&mut rest);

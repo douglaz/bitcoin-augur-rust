@@ -75,7 +75,7 @@ Messages never hold addresses, paths or credentials.
 ## Connections
 
 The server speaks HTTP/1.1. It serves 400 connections at once, and more have to wait. It closes a connection on which no complete
-request has come for 75 seconds.
+request has come for 30 seconds. Put a web server that keeps answers for a while in front of it when more clients come.
 
 ## Access
 

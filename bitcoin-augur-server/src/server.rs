@@ -34,8 +34,8 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 pub const MAX_CONNECTIONS: usize = 400;
 
 /// How long a connection may stay open without a complete request, before the first one or after
-/// another. Longer than the 60 seconds for which load balancers usually keep theirs.
-const SILENCE_LIMIT: Duration = Duration::from_secs(75);
+/// another
+const SILENCE_LIMIT: Duration = Duration::from_secs(30);
 
 /// Create the Axum application router
 pub fn create_app(collector: Arc<MempoolCollector>) -> Router {
