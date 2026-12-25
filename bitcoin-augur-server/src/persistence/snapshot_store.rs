@@ -14,9 +14,6 @@ pub enum PersistenceError {
 
     #[error("JSON serialization error: {0}")]
     JsonError(#[from] serde_json::Error),
-
-    #[error("Invalid timestamp: {0}")]
-    InvalidTimestamp(i64),
 }
 
 /// Manages persistent storage of mempool snapshots
@@ -113,22 +110,17 @@ impl SnapshotStore {
     }
 
     fn read_snapshot(path: &Path) -> Result<MempoolSnapshot, PersistenceError> {
-        Ok(serde_json::from_slice(&fs::read(path)?)?)
-    }
-
-    /// Gets snapshots from the last N hours
-    pub fn get_recent_snapshots(
-        &self,
-        hours: i64,
-    ) -> Result<Vec<MempoolSnapshot>, PersistenceError> {
-        let end = Utc::now();
-        let start = end - chrono::Duration::hours(hours);
-        self.get_snapshots(start, end)
+        Ok(compact(serde_json::from_slice(&fs::read(path)?)?))
     }
 
     /// Cleans up old snapshots older than the specified number of days
     pub fn cleanup_old_snapshots(&self, days_to_keep: i64) -> Result<usize, PersistenceError> {
-        let cutoff_date = Utc::now().date_naive() - chrono::Duration::days(days_to_keep);
+        let Some(cutoff_date) = chrono::Duration::try_days(days_to_keep)
+            .and_then(|days| Utc::now().date_naive().checked_sub_signed(days))
+        else {
+            // Longer than any calendar
+            return Ok(0);
+        };
         let mut deleted_count = 0;
 
         for entry in fs::read_dir(&self.data_dir)? {
@@ -164,6 +156,13 @@ impl SnapshotStore {
             None
         }
     }
+}
+
+/// Rebuilds the map from its sorted entries, which fills its nodes completely. Filled one by one
+/// they stay about half empty, and a day has thousands of snapshots.
+pub(crate) fn compact(mut snapshot: MempoolSnapshot) -> MempoolSnapshot {
+    snapshot.bucketed_weights = snapshot.bucketed_weights.into_iter().collect();
+    snapshot
 }
 
 #[cfg(test)]
@@ -284,7 +283,9 @@ mod tests {
         }
         fs::create_dir(dir.path().join("not-a-date")).unwrap();
         assert_eq!(store.cleanup_old_snapshots(2).unwrap(), 2);
-        assert_eq!(store.get_recent_snapshots(24 * 50).unwrap().len(), 2);
+        let left = store.get_snapshots(now - Duration::days(50), now).unwrap();
+        assert_eq!(left.len(), 2);
+        assert_eq!(store.cleanup_old_snapshots(i64::MAX).unwrap(), 0);
         assert!(dir.path().join("not-a-date").exists());
     }
 

@@ -1,266 +1,518 @@
-use config::{Config, ConfigError, File};
-use serde::{Deserialize, Serialize};
-use std::path::Path;
+//! Settings from flags, the environment and configuration files
 
-use crate::cli::{read_cookie_file, Cli};
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use bitcoin_augur::FeeEstimator;
+use config::{Config, ConfigError, File, Value, ValueKind};
+use std::ffi::OsString;
+use std::fmt::Display;
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::time::Duration;
+
+use crate::bitcoin::{BitcoinRpcConfig, RpcAuth};
+use crate::cli::Cli;
+
+/// Configuration files that are read, if they exist, when none is named. The last one wins.
+const DEFAULT_FILES: [&str; 3] = ["augur.toml", "augur.yaml", "augur.json"];
 
 /// Application configuration
-#[derive(Debug, Deserialize, Serialize, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct AppConfig {
-    pub server: ServerConfig,
-    pub bitcoin_rpc: BitcoinRpcConfig,
-    pub persistence: PersistenceConfig,
-    pub collector: CollectorConfig,
-    pub test_mode: TestModeConfig,
-}
-
-/// HTTP server configuration
-#[derive(Debug, Deserialize, Serialize, Clone)]
-pub struct ServerConfig {
-    /// Host to bind to (default: 0.0.0.0)
     pub host: String,
-    /// Port to listen on (default: 8080)
     pub port: u16,
-}
-
-impl Default for ServerConfig {
-    fn default() -> Self {
-        Self {
-            host: "0.0.0.0".to_string(),
-            port: 8080,
-        }
-    }
-}
-
-/// Bitcoin RPC configuration
-#[derive(Debug, Deserialize, Serialize, Clone)]
-pub struct BitcoinRpcConfig {
-    /// RPC URL (default: http://localhost:8332)
-    pub url: String,
-    /// RPC username
-    pub username: String,
-    /// RPC password
-    pub password: String,
-}
-
-impl Default for BitcoinRpcConfig {
-    fn default() -> Self {
-        Self {
-            url: "http://localhost:8332".to_string(),
-            username: String::new(),
-            password: String::new(),
-        }
-    }
-}
-
-/// Persistence configuration
-#[derive(Debug, Deserialize, Serialize, Clone)]
-pub struct PersistenceConfig {
-    /// Directory for storing snapshots (default: mempool_data)
-    pub data_directory: String,
-    /// Days to keep old snapshots (default: 30)
+    pub bitcoin_rpc: BitcoinRpcConfig,
+    pub data_directory: PathBuf,
+    /// Days to keep old snapshots
     pub cleanup_days: i64,
-}
-
-impl Default for PersistenceConfig {
-    fn default() -> Self {
-        Self {
-            data_directory: "mempool_data".to_string(),
-            cleanup_days: 30,
-        }
-    }
-}
-
-/// Mempool collector configuration
-#[derive(Debug, Deserialize, Serialize, Clone)]
-pub struct CollectorConfig {
-    /// Collection interval in milliseconds (default: 30000)
-    pub interval_ms: u64,
-}
-
-impl Default for CollectorConfig {
-    fn default() -> Self {
-        Self { interval_ms: 30000 }
-    }
-}
-
-/// Test mode configuration
-#[derive(Debug, Deserialize, Serialize, Clone, Default)]
-pub struct TestModeConfig {
-    /// Enable test mode (bypasses Bitcoin RPC)
-    #[serde(default)]
-    pub enabled: bool,
-    /// Use mock data instead of real Bitcoin data
-    #[serde(default)]
-    pub use_mock_data: bool,
+    pub init_from_store: bool,
+    /// Time between two collections
+    pub interval: Duration,
+    /// Fee floor in sat/vB
+    pub min_fee_rate: f64,
+    pub test_mode: bool,
+    pub log_filter: String,
 }
 
 impl AppConfig {
-    /// Load configuration from file and CLI arguments
-    pub fn load_with_cli(cli: &Cli) -> Result<Self, ConfigError> {
-        let mut builder = Config::builder()
-            // Default values (these will be overridden by CLI defaults and args)
-            .set_default("server.host", "0.0.0.0")?
-            .set_default("server.port", 8080)?
-            .set_default("bitcoin_rpc.url", "http://localhost:8332")?
-            .set_default("bitcoin_rpc.username", "")?
-            .set_default("bitcoin_rpc.password", "")?
-            .set_default("persistence.data_directory", "mempool_data")?
-            .set_default("persistence.cleanup_days", 30)?
-            .set_default("collector.interval_ms", 30000)?
-            .set_default("test_mode.enabled", false)?
-            .set_default("test_mode.use_mock_data", false)?;
+    /// Takes each setting from its flag, else its environment variable, else the configuration
+    /// file, else the default. `env` looks up an environment variable.
+    pub fn load(cli: &Cli, env: &dyn Fn(&str) -> Option<OsString>) -> Result<Self> {
+        let sources = Sources {
+            flags: cli.settings(),
+            env,
+            file: read_files(cli, env)?,
+        };
+        sources.refuse_unknown_keys()?;
 
-        // Load from config file if specified via CLI
-        if let Some(ref config_file) = cli.config {
-            builder = builder.add_source(File::from(Path::new(config_file)));
-        } else {
-            // Try to load from default config locations (optional)
-            builder = builder
-                .add_source(File::with_name("augur.toml").required(false))
-                .add_source(File::with_name("augur.yaml").required(false))
-                .add_source(File::with_name("augur.json").required(false));
+        let rpc_url = sources.rpc_url()?;
+        let interval_ms = sources.get("collector.interval_ms", 30_000)?;
+        ensure!(
+            interval_ms > 0,
+            "The collection interval (--interval-secs, collector.interval_ms) must be above 0"
+        );
+        let cleanup_days = sources.get("persistence.cleanup_days", 30)?;
+        ensure!(
+            cleanup_days >= 0,
+            "The retention (--cleanup-days, persistence.cleanup_days) must not be negative, \
+             was {cleanup_days}"
+        );
+        // Without an effect, but a wrong value is still a mistake.
+        sources.get("test_mode.use_mock_data", false)?;
+
+        Ok(Self {
+            host: sources.get("server.host", "0.0.0.0".to_string())?,
+            port: sources.get("server.port", 8080)?,
+            bitcoin_rpc: BitcoinRpcConfig {
+                auth: sources.rpc_auth(&rpc_url)?,
+                url: rpc_url.into(),
+                connect_timeout: sources.timeout("bitcoin_rpc.connect_timeout_secs", 10)?,
+                timeout: sources.timeout("bitcoin_rpc.timeout_secs", 120)?,
+            },
+            data_directory: sources.get("persistence.data_directory", "mempool_data".into())?,
+            cleanup_days,
+            init_from_store: sources.get("persistence.init_from_store", false)?,
+            interval: Duration::from_millis(interval_ms),
+            min_fee_rate: sources
+                .get("collector.min_fee_rate", FeeEstimator::DEFAULT_MIN_FEE_RATE)?,
+            test_mode: sources.get("test_mode.enabled", false)?,
+            log_filter: sources.get(
+                "log.filter",
+                "bitcoin_augur_server=info,bitcoin_augur=info".to_string(),
+            )?,
+        })
+    }
+}
+
+/// Reads the named configuration file, or the default ones.
+fn read_files(cli: &Cli, env: &dyn Fn(&str) -> Option<OsString>) -> Result<Config> {
+    let named = match &cli.config {
+        Some(path) => Some(path.clone()),
+        None => variable(env, "AUGUR_CONFIG")?,
+    };
+    let mut builder = Config::builder();
+    if let Some(path) = &named {
+        builder = builder.add_source(File::from(Path::new(path)));
+    } else {
+        for path in DEFAULT_FILES.map(Path::new) {
+            if path.exists() {
+                builder = builder.add_source(File::from(path));
+            }
         }
+    }
+    builder.build().map_err(|e| match e {
+        ConfigError::FileParse { uri, cause } => {
+            // Some parsers quote the line, which may hold the password, in lines with a bar.
+            let cause = cause.to_string();
+            let reason: Vec<_> = cause.lines().filter(|line| !line.contains('|')).collect();
+            anyhow!(
+                "Failed to read {file}: {reason}",
+                file = uri.unwrap_or_default(),
+                reason = reason.join(" ")
+            )
+        }
+        e => anyhow!(e),
+    })
+}
 
-        // Apply CLI overrides (highest priority)
-        builder = builder
-            .set_override("server.host", cli.host.clone())?
-            .set_override("server.port", cli.port)?
-            .set_override("bitcoin_rpc.url", cli.rpc_url.clone())?
-            .set_override("persistence.data_directory", cli.data_dir.clone())?
-            .set_override("persistence.cleanup_days", cli.cleanup_days)?
-            .set_override("collector.interval_ms", cli.interval_secs * 1000)?
-            .set_override("test_mode.enabled", cli.test_mode)?
-            .set_override("test_mode.use_mock_data", cli.use_mock_data)?;
+/// Reads an environment variable. An empty one counts as not set.
+fn variable(env: &dyn Fn(&str) -> Option<OsString>, name: &str) -> Result<Option<String>> {
+    env(name)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            value
+                .into_string()
+                .map_err(|_| anyhow!("The environment variable {name} is not valid UTF-8"))
+        })
+        .transpose()
+}
 
-        // Handle Bitcoin RPC credentials
-        if let Some(ref cookie_file) = cli.rpc_cookie_file {
-            // Use explicitly provided cookie file
-            let (username, password) = read_cookie_file(cookie_file)
-                .map_err(|e| ConfigError::Message(format!("Failed to read cookie file: {e}")))?;
-            builder = builder
-                .set_override("bitcoin_rpc.username", username)?
-                .set_override("bitcoin_rpc.password", password)?;
-        } else if cli.rpc_username.is_some() || cli.rpc_password.is_some() {
-            // Use username/password if provided
-            if let Some(ref username) = cli.rpc_username {
-                builder = builder.set_override("bitcoin_rpc.username", username.clone())?;
+struct Sources<'a> {
+    flags: Vec<(&'static str, Option<String>)>,
+    env: &'a dyn Fn(&str) -> Option<OsString>,
+    file: Config,
+}
+
+impl Sources<'_> {
+    fn flag(&self, key: &str) -> Result<Option<String>> {
+        let flag = self.flags.iter().find(|(name, _)| *name == key);
+        Ok(flag.and_then(|(_, value)| value.clone()))
+    }
+
+    /// The variable for `server.port` is `AUGUR_SERVER_PORT`. Three have a second name.
+    fn env(&self, key: &str) -> Result<Option<String>> {
+        let name = format!("AUGUR_{}", key.replace('.', "_").to_uppercase());
+        let second_name = match key {
+            "bitcoin_rpc.username" => "BITCOIN_RPC_USERNAME",
+            "bitcoin_rpc.password" => "BITCOIN_RPC_PASSWORD",
+            "log.filter" => "RUST_LOG",
+            _ => return variable(self.env, &name),
+        };
+        Ok(variable(self.env, &name)?.or(variable(self.env, second_name)?))
+    }
+
+    /// An empty value counts as not set.
+    fn file(&self, key: &str) -> Result<Option<String>> {
+        match self.file.get::<Value>(key) {
+            Err(ConfigError::NotFound(_)) => Ok(None),
+            Ok(value) if value.kind == ValueKind::Nil => Ok(None),
+            Ok(value) => {
+                let text = value.into_string().map_err(|_| {
+                    anyhow!("{key} in the configuration file must be a single value")
+                })?;
+                Ok(Some(text).filter(|text| !text.is_empty()))
             }
-            if let Some(ref password) = cli.rpc_password {
-                builder = builder.set_override("bitcoin_rpc.password", password.clone())?;
-            }
-        } else {
-            // Try to use default Bitcoin cookie file if no credentials provided
-            let default_cookie = dirs::home_dir()
-                .map(|home| home.join(".bitcoin").join(".cookie"))
-                .filter(|path| path.exists());
+            Err(e) => Err(e).with_context(|| format!("Failed to read {key}")),
+        }
+    }
 
-            if let Some(cookie_path) = default_cookie {
-                if let Ok((username, password)) = read_cookie_file(&cookie_path.to_string_lossy()) {
-                    tracing::info!(
-                        "Using default Bitcoin cookie file: {}",
-                        cookie_path.display()
-                    );
-                    builder = builder
-                        .set_override("bitcoin_rpc.username", username)?
-                        .set_override("bitcoin_rpc.password", password)?;
+    fn get<T: FromStr<Err: Display>>(&self, key: &str, default: T) -> Result<T> {
+        let value = match self.flag(key)? {
+            Some(value) => Some(value),
+            None => self.env(key)?.or(self.file(key)?),
+        };
+        match value {
+            Some(value) => value
+                .parse()
+                .map_err(|e| anyhow!("Invalid value {value:?} for {key}: {e}")),
+            None => Ok(default),
+        }
+    }
+
+    fn timeout(&self, key: &str, default_secs: u64) -> Result<Duration> {
+        let secs = self.get(key, default_secs)?;
+        ensure!(secs > 0, "{key} must be above 0");
+        Ok(Duration::from_secs(secs))
+    }
+
+    fn refuse_unknown_keys(&self) -> Result<()> {
+        let known = |key: &str| self.flags.iter().any(|(name, _)| *name == key);
+        for (section, value) in self.file.cache.clone().into_table()? {
+            let prefix = format!("{section}.");
+            ensure!(
+                self.flags.iter().any(|(name, _)| name.starts_with(&prefix)),
+                "Unknown key in the configuration file: {section}"
+            );
+            if value.kind == ValueKind::Nil {
+                continue;
+            }
+            let keys = value
+                .into_table()
+                .map_err(|_| anyhow!("{section} in the configuration file must hold keys"))?;
+            for key in keys.keys().map(|key| format!("{prefix}{key}")) {
+                ensure!(known(&key), "Unknown key in the configuration file: {key}");
+            }
+        }
+        Ok(())
+    }
+
+    fn rpc_url(&self) -> Result<reqwest::Url> {
+        let url = self.get("bitcoin_rpc.url", "http://localhost:8332".to_string())?;
+        // The value stays out of the messages, because it may hold a password.
+        let parsed = reqwest::Url::parse(&url).context("bitcoin_rpc.url is not a valid URL")?;
+        ensure!(
+            matches!(parsed.scheme(), "http" | "https"),
+            "bitcoin_rpc.url must start with http:// or https://"
+        );
+        ensure!(
+            parsed.username().is_empty() && parsed.password().is_none(),
+            "bitcoin_rpc.url must not contain credentials, use bitcoin_rpc.username and \
+             bitcoin_rpc.password"
+        );
+        Ok(parsed)
+    }
+
+    /// The first source with any credentials decides between a cookie file and a password.
+    fn rpc_auth(&self, url: &reqwest::Url) -> Result<RpcAuth> {
+        let [username, password, cookie_file] = [
+            "bitcoin_rpc.username",
+            "bitcoin_rpc.password",
+            "bitcoin_rpc.cookie_file",
+        ];
+        for source in [Self::flag, Self::env, Self::file] {
+            let cookie = source(self, cookie_file)?;
+            if source(self, username)?.is_some() || source(self, password)?.is_some() {
+                if cookie.is_some() {
+                    bail!("Set either {cookie_file} or {username} and {password}, not both");
                 }
-                // Silently continue if default cookie can't be read
+                return Ok(RpcAuth::Password {
+                    username: self.get(username, String::new())?,
+                    password: self.get(password, String::new())?,
+                });
+            }
+            if let Some(path) = cookie {
+                return Ok(RpcAuth::CookieFile(path.into()));
             }
         }
-
-        builder.build()?.try_deserialize()
-    }
-
-    /// Load configuration (deprecated - for backwards compatibility only)
-    #[allow(dead_code)]
-    pub fn load() -> Result<Self, ConfigError> {
-        // Return default config when called without CLI args
-        // This is only used in tests now
-        Ok(Self::default())
-    }
-
-    /// Load configuration from a specific file (for testing)
-    #[allow(dead_code)]
-    pub fn from_file(path: impl AsRef<Path>) -> Result<Self, ConfigError> {
-        let builder = Config::builder()
-            // Default values
-            .set_default("server.host", "0.0.0.0")?
-            .set_default("server.port", 8080)?
-            .set_default("bitcoin_rpc.url", "http://localhost:8332")?
-            .set_default("bitcoin_rpc.username", "")?
-            .set_default("bitcoin_rpc.password", "")?
-            .set_default("persistence.data_directory", "mempool_data")?
-            .set_default("persistence.cleanup_days", 30)?
-            .set_default("collector.interval_ms", 30000)?
-            // Load from specified file
-            .add_source(File::from(path.as_ref()));
-
-        builder.build()?.try_deserialize()
-    }
-
-    /// Convert to Bitcoin RPC config for the RPC client
-    pub fn to_bitcoin_rpc_config(&self) -> crate::bitcoin::BitcoinRpcConfig {
-        crate::bitcoin::BitcoinRpcConfig {
-            url: self.bitcoin_rpc.url.clone(),
-            username: self.bitcoin_rpc.username.clone(),
-            password: self.bitcoin_rpc.password.clone(),
-        }
+        // The cookie of a local node must not be sent to another machine.
+        let host = url.host_str().unwrap_or_default();
+        let address = host.trim_matches(['[', ']']).parse::<IpAddr>();
+        ensure!(
+            host == "localhost" || address.is_ok_and(|address| address.is_loopback()),
+            "bitcoin_rpc.url names another machine, so set {username} and {password}, or {cookie_file}"
+        );
+        Ok(match dirs::home_dir() {
+            Some(home) => RpcAuth::CookieFile(home.join(".bitcoin").join(".cookie")),
+            None => RpcAuth::Password {
+                username: String::new(),
+                password: String::new(),
+            },
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::Parser;
+    use std::collections::HashMap;
+    use tempfile::TempDir;
 
-    #[test]
-    fn test_default_config() {
-        let config = AppConfig::default();
-        assert_eq!(config.server.host, "0.0.0.0");
-        assert_eq!(config.server.port, 8080);
-        assert_eq!(config.bitcoin_rpc.url, "http://localhost:8332");
-        assert_eq!(config.persistence.data_directory, "mempool_data");
-        assert_eq!(config.collector.interval_ms, 30000);
+    /// Loads settings from flags, environment variables and the text of a YAML file.
+    fn load(flags: &[&str], env: &[(&str, &str)], yaml: &str) -> Result<AppConfig> {
+        let dir = TempDir::new()?;
+        let path = dir.path().join("augur-test.yaml");
+        std::fs::write(&path, yaml)?;
+        let mut args = vec!["server", "--config", path.to_str().unwrap()];
+        args.extend(flags);
+        let env: HashMap<_, _> = env.iter().copied().collect();
+        AppConfig::load(&Cli::try_parse_from(args)?, &|name| {
+            env.get(name).map(OsString::from)
+        })
+    }
+
+    fn error(flags: &[&str], env: &[(&str, &str)], yaml: &str) -> String {
+        format!("{:#}", load(flags, env, yaml).unwrap_err())
+    }
+
+    /// Checks default, file, environment and flag of one setting, each with the lower ones set.
+    fn check_order(key: &str, flag: &str, variable: &str, values: [&str; 4]) {
+        let shown = |flags: &[&str], env: &[(&str, &str)], yaml: &str| {
+            format!("{:?}", load(flags, env, yaml).unwrap())
+        };
+        let [default, file, env, from_flag] = values;
+        let (section, name) = key.split_once('.').unwrap();
+        let yaml = format!("{section}:\n  {name}: {file}\n");
+        let flag = match from_flag {
+            "true" => flag.to_string(),
+            value => format!("{flag}={value}"),
+        };
+        let seen = [
+            shown(&[], &[], ""),
+            shown(&[], &[], &yaml),
+            shown(&[], &[(variable, env)], &yaml),
+            shown(&[&flag], &[(variable, env)], &yaml),
+        ];
+        for (seen, value) in seen.iter().zip([default, file, env, from_flag]) {
+            // Durations are shown with a unit.
+            let field = match key {
+                "collector.interval_ms" => format!("interval: {}s", &value[..value.len() - 3]),
+                "bitcoin_rpc.connect_timeout_secs" => format!("connect_timeout: {value}s"),
+                "bitcoin_rpc.timeout_secs" => format!(" timeout: {value}s"),
+                "test_mode.enabled" => format!("test_mode: {value}"),
+                "log.filter" => format!("log_filter: {value:?}"),
+                _ if value.parse::<f64>().is_ok() || value.parse::<bool>().is_ok() => {
+                    format!("{name}: {value}")
+                }
+                _ => format!("{name}: {value:?}"),
+            };
+            assert!(seen.contains(&field), "{field} not in {seen}");
+        }
     }
 
     #[test]
-    fn test_cli_override() {
-        use clap::Parser;
-
-        // Test that CLI args override defaults
-        let cli = Cli::try_parse_from([
-            "bitcoin-augur-server",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            "9000",
-            "--rpc-username",
-            "testuser",
-            "--rpc-password",
-            "testpass",
-            "--data-dir",
-            "/tmp/test",
-            "--interval-secs",
-            "60",
-        ])
-        .unwrap();
-
-        let config = AppConfig::load_with_cli(&cli).unwrap();
-        assert_eq!(config.server.host, "127.0.0.1");
-        assert_eq!(config.server.port, 9000);
-        assert_eq!(config.bitcoin_rpc.username, "testuser");
-        assert_eq!(config.bitcoin_rpc.password, "testpass");
-        assert_eq!(config.persistence.data_directory, "/tmp/test");
-        assert_eq!(config.collector.interval_ms, 60000);
+    fn flag_wins_over_environment_over_file_over_default() {
+        let urls = [
+            "http://localhost:8332/",
+            "http://localhost:1/",
+            "http://localhost:2/",
+            "http://localhost:3/",
+        ];
+        let filters = [
+            "bitcoin_augur_server=info,bitcoin_augur=info",
+            "warn",
+            "error",
+            "off",
+        ];
+        let rates = ["1.0", "0.1", "0.2", "0.3"];
+        // A switch can only be turned on by its flag.
+        let switch = ["false", "true", "false", "true"];
+        for (key, flag, values) in [
+            ("server.host", "--host", ["0.0.0.0", "f", "e", "c"]),
+            ("server.port", "--port", ["8080", "1", "2", "3"]),
+            ("bitcoin_rpc.url", "--rpc-url", urls),
+            (
+                "bitcoin_rpc.connect_timeout_secs",
+                "--rpc-connect-timeout-secs",
+                ["10", "1", "2", "3"],
+            ),
+            (
+                "bitcoin_rpc.timeout_secs",
+                "--rpc-timeout-secs",
+                ["120", "1", "2", "3"],
+            ),
+            (
+                "persistence.data_directory",
+                "--data-dir",
+                ["mempool_data", "f", "e", "c"],
+            ),
+            (
+                "persistence.cleanup_days",
+                "--cleanup-days",
+                ["30", "0", "2", "3"],
+            ),
+            ("persistence.init_from_store", "--init-from-store", switch),
+            ("collector.min_fee_rate", "--min-fee-rate", rates),
+            ("test_mode.enabled", "--test-mode", switch),
+            ("log.filter", "--log-filter", filters),
+        ] {
+            let variable = format!("AUGUR_{}", key.replace('.', "_").to_uppercase());
+            check_order(key, flag, &variable, values);
+        }
+        check_order("log.filter", "--log-filter", "RUST_LOG", filters);
+        // The flag counts in seconds.
+        let interval = |flags: &[&str], env: &[(&str, &str)], yaml| {
+            load(flags, env, yaml).unwrap().interval.as_millis()
+        };
+        let (yaml, env) = (
+            "collector: {interval_ms: 1500}",
+            [("AUGUR_COLLECTOR_INTERVAL_MS", "2500")],
+        );
+        assert_eq!(interval(&[], &[], ""), 30_000);
+        assert_eq!(interval(&[], &[], yaml), 1500);
+        assert_eq!(interval(&[], &env, yaml), 2500);
+        assert_eq!(interval(&["--interval-secs", "3"], &env, yaml), 3000);
     }
 
     #[test]
-    fn test_load_returns_default() {
-        // load() should now return default config without environment access
-        let config = AppConfig::load().unwrap();
-        assert_eq!(config.server.host, "0.0.0.0");
-        assert_eq!(config.server.port, 8080);
-        assert_eq!(config.bitcoin_rpc.username, "");
-        assert_eq!(config.bitcoin_rpc.password, "");
+    fn credentials_come_from_the_first_source_that_has_any() {
+        let auth = |flags: &[&str], env: &[(&str, &str)], yaml: &str| {
+            load(flags, env, yaml).unwrap().bitcoin_rpc.auth
+        };
+        let password = |username: &str, password: &str| RpcAuth::Password {
+            username: username.into(),
+            password: password.into(),
+        };
+        let cookie = |path: &str| RpcAuth::CookieFile(path.into());
+        let file = "bitcoin_rpc: {username: fu, password: fp}";
+        let file_cookie = "bitcoin_rpc: {cookie_file: fc}";
+        let env = [
+            ("BITCOIN_RPC_USERNAME", "eu"),
+            ("BITCOIN_RPC_PASSWORD", "ep"),
+        ];
+        let augur_env = [
+            env[0],
+            env[1],
+            ("AUGUR_BITCOIN_RPC_USERNAME", "au"),
+            ("AUGUR_BITCOIN_RPC_PASSWORD", "ap"),
+        ];
+        let env_cookie = [("AUGUR_BITCOIN_RPC_COOKIE_FILE", "ec")];
+        let flags = ["--rpc-username=cu", "--rpc-password=cp"];
+
+        let default = dirs::home_dir().unwrap().join(".bitcoin/.cookie");
+        assert_eq!(auth(&[], &[], ""), RpcAuth::CookieFile(default.clone()));
+        let empty = "bitcoin_rpc: {username: '', password: }";
+        assert_eq!(auth(&[], &[], empty), RpcAuth::CookieFile(default.clone()));
+        for local in ["http://127.0.0.1:8332", "http://[::1]:8332"] {
+            let auth = auth(&["--rpc-url", local], &[], "");
+            assert_eq!(auth, RpcAuth::CookieFile(default.clone()));
+        }
+        for other in [
+            "http://node:8332",
+            "http://10.0.0.2",
+            "http://localhost.example",
+        ] {
+            let flags = ["--rpc-url", other];
+            assert!(error(&flags, &[], "").contains("names another machine"));
+            assert_eq!(auth(&flags, &[], file_cookie), cookie("fc"));
+        }
+
+        assert_eq!(auth(&[], &[], file), password("fu", "fp"));
+        assert_eq!(auth(&[], &env, file), password("eu", "ep"));
+        assert_eq!(auth(&[], &augur_env, file), password("au", "ap"));
+        assert_eq!(auth(&flags, &augur_env, file), password("cu", "cp"));
+        assert_eq!(auth(&[], &env[1..], file), password("fu", "ep"));
+        assert_eq!(auth(&[], &[], file_cookie), cookie("fc"));
+        assert_eq!(auth(&[], &env, file_cookie), password("eu", "ep"));
+        assert_eq!(auth(&[], &env_cookie, file), cookie("ec"));
+        let flag_cookie = ["--rpc-cookie-file=cc"];
+        assert_eq!(auth(&flag_cookie, &augur_env, file), cookie("cc"));
+
+        let both = "bitcoin_rpc: {username: u, cookie_file: c}";
+        assert!(error(&[], &[], both).contains("not both"));
+    }
+
+    #[test]
+    fn bad_settings_are_refused_by_name() {
+        for (yaml, expected) in [
+            ("collector: {interval_ms: 0}", "collector.interval_ms"),
+            (
+                "persistence: {cleanup_days: -1}",
+                "must not be negative, was -1",
+            ),
+            ("bitcoin_rpc: {timeout_secs: 0}", "bitcoin_rpc.timeout_secs"),
+            ("server: {port: 70000}", "\"70000\" for server.port"),
+            ("server: {port: [1]}", "server.port"),
+            ("server: 1", "server"),
+            (
+                "server: {prot: 1}",
+                "Unknown key in the configuration file: server.prot",
+            ),
+            (
+                "servers: {port: 1}",
+                "Unknown key in the configuration file: servers",
+            ),
+            ("port: 1", "Unknown key in the configuration file: port"),
+            ("bitcoin_rpc: {url: 'localhost:8332'}", "bitcoin_rpc.url"),
+            ("bitcoin_rpc: {url: 'nonsense'}", "bitcoin_rpc.url"),
+        ] {
+            let error = error(&[], &[], yaml);
+            assert!(error.contains(expected), "{yaml}: {error}");
+        }
+        assert!(error(&["--interval-secs=0"], &[], "").contains("--interval-secs"));
+        assert!(error(&["--cleanup-days=-1"], &[], "").contains("--cleanup-days"));
+        let bad_port = [("AUGUR_SERVER_PORT", "http")];
+        assert!(error(&[], &bad_port, "").contains("server.port"));
+
+        let missing = |cli: &Cli, env: &dyn Fn(&str) -> Option<OsString>| {
+            format!("{:#}", AppConfig::load(cli, env).unwrap_err())
+        };
+        let cli = Cli::parse_from(["server", "--config", "/missing.yaml"]);
+        assert!(missing(&cli, &|_| None).contains("missing.yaml\" not found"));
+        let cli = Cli::parse_from(["server"]);
+        let env = |name: &str| (name == "AUGUR_CONFIG").then(|| "/missing.yaml".into());
+        assert!(missing(&cli, &env).contains("missing.yaml\" not found"));
+    }
+
+    #[test]
+    fn passwords_are_never_shown() {
+        let config = load(&["--rpc-username=u", "--rpc-password=hunter2"], &[], "").unwrap();
+        assert!(format!("{config:?} {config:#?}").contains("[redacted]"));
+        assert!(!format!("{config:?} {config:#?}").contains("hunter2"));
+
+        let in_url = "bitcoin_rpc: {url: 'http://u:hunter2@localhost:8332'}";
+        assert!(!error(&[], &[], in_url).contains("hunter2"));
+
+        let dir = TempDir::new().unwrap();
+        for name in ["c.toml", "c.json", "c.json5", "c.ron", "c.ini", "c.yaml"] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, "[bitcoin_rpc]\npassword = \"hunter2").unwrap();
+            let cli = Cli::parse_from(["server", "--config", path.to_str().unwrap()]);
+            if let Err(e) = AppConfig::load(&cli, &|_| None) {
+                let error = format!("{e:#}");
+                assert!(error.contains(name), "{error}");
+                assert!(!error.contains("hunter2"), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_example_file_holds_the_defaults() {
+        let example = include_str!("../config/default.yaml");
+        let (example, default) = (load(&[], &[], example), load(&[], &[], ""));
+        assert_eq!(
+            format!("{:?}", example.unwrap()),
+            format!("{:?}", default.unwrap())
+        );
     }
 }

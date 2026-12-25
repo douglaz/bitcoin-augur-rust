@@ -10,11 +10,6 @@ impl MockBitcoinClient {
         Self
     }
 
-    /// Test connection (always succeeds in mock mode)
-    pub async fn test_connection(&self) -> Result<(), RpcError> {
-        Ok(())
-    }
-
     /// Get current block height and mempool (returns mock data)
     pub async fn get_height_and_mempool(&self) -> Result<(u32, Vec<MempoolTransaction>), RpcError> {
         // Return mock block height and some simple transactions

@@ -1,233 +1,311 @@
-use bitcoin_augur::{FeeEstimate, FeeEstimator, MempoolSnapshot};
+use bitcoin_augur::{AugurError, FeeEstimate, FeeEstimator, MempoolSnapshot};
 use chrono::{DateTime, Utc};
 use std::sync::Arc;
 use thiserror::Error;
-use tokio::sync::RwLock;
-use tokio::time::{interval, Duration};
-use tracing::{debug, error, info, warn};
+use tokio::sync::{RwLock, Semaphore};
+use tokio::task::{spawn_blocking, JoinError};
+use tokio::time::{interval, Duration, Instant, MissedTickBehavior};
+use tracing::{error, info};
 
 use crate::bitcoin::{BitcoinClient, BitcoinRpc, RpcError};
-use crate::persistence::{PersistenceError, SnapshotStore};
+use crate::persistence::{compact, PersistenceError, SnapshotStore};
 
-/// Mempool collector errors
+/// The estimator looks at the last 24 hours.
+const HISTORY: chrono::Duration = chrono::Duration::hours(24);
+
+/// Fees for a target that are calculated at the same time, each on one CPU.
+const MAX_CALCULATIONS: usize = 8;
+
+/// Historical estimates at the same time. Each reads a day of snapshots from the disk.
+const MAX_HISTORY_READS: usize = 2;
+
+/// Mempool collector errors. Their text is for the log only: it may hold addresses and paths.
 #[derive(Error, Debug)]
 pub enum CollectorError {
-    #[error("RPC error: {0}")]
+    #[error(transparent)]
     RpcError(#[from] RpcError),
 
-    #[error("Persistence error: {0}")]
+    #[error(transparent)]
     PersistenceError(#[from] PersistenceError),
 
-    #[error("Estimation error: {0}")]
-    EstimationError(#[from] bitcoin_augur::AugurError),
+    #[error(transparent)]
+    EstimationError(#[from] AugurError),
 
-    #[error("Service is shutting down")]
-    #[allow(dead_code)]
-    Shutdown,
+    #[error("Too many calculations at once")]
+    Busy,
+
+    #[error("Background task failed")]
+    Task(#[from] JoinError),
+}
+
+/// What the latest collections led to
+#[derive(Default)]
+struct Status {
+    estimate: Option<FeeEstimate>,
+    last_success: Option<Instant>,
+    /// Why the last collection failed, without anything private
+    failure: Option<&'static str>,
 }
 
 /// Service that periodically collects mempool data and calculates fee estimates
 pub struct MempoolCollector {
-    bitcoin_client: Arc<BitcoinClient>,
-    snapshot_store: Arc<SnapshotStore>,
-    fee_estimator: Arc<FeeEstimator>,
-    latest_estimate: Arc<RwLock<Option<FeeEstimate>>>,
-    latest_snapshot: Arc<RwLock<Option<MempoolSnapshot>>>,
+    bitcoin_client: BitcoinClient,
+    snapshot_store: SnapshotStore,
+    fee_estimator: FeeEstimator,
+    interval: Duration,
+    /// The snapshots of the last 24 hours, oldest first. Only used on blocking threads.
+    history: RwLock<Vec<MempoolSnapshot>>,
+    status: RwLock<Status>,
+    calculations: Arc<Semaphore>,
+    history_reads: Arc<Semaphore>,
 }
 
 impl MempoolCollector {
-    /// Creates a new mempool collector
+    /// Creates a new mempool collector that collects once per `interval`
     pub fn new(
         bitcoin_client: BitcoinClient,
         snapshot_store: SnapshotStore,
         fee_estimator: FeeEstimator,
+        interval: Duration,
     ) -> Self {
         Self {
-            bitcoin_client: Arc::new(bitcoin_client),
-            snapshot_store: Arc::new(snapshot_store),
-            fee_estimator: Arc::new(fee_estimator),
-            latest_estimate: Arc::new(RwLock::new(None)),
-            latest_snapshot: Arc::new(RwLock::new(None)),
+            bitcoin_client,
+            snapshot_store,
+            fee_estimator,
+            interval,
+            history: RwLock::default(),
+            status: RwLock::default(),
+            calculations: Arc::new(Semaphore::new(MAX_CALCULATIONS)),
+            history_reads: Arc::new(Semaphore::new(MAX_HISTORY_READS)),
         }
     }
 
-    /// Starts the collection service with the specified interval
-    pub async fn start(&self, interval_ms: u64) -> Result<(), CollectorError> {
-        let mut interval = interval(Duration::from_millis(interval_ms));
-
-        info!("Starting mempool collector with {interval_ms}ms interval");
-
-        // Perform initial collection immediately
-        if let Err(e) = self.update_fee_estimates().await {
-            warn!("Initial fee estimate update failed: {e}");
-        }
-
+    /// Collects forever, whatever fails
+    pub async fn run(self: Arc<Self>) {
+        let mut interval = interval(self.interval);
+        interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             interval.tick().await;
-
-            if let Err(e) = self.update_fee_estimates().await {
-                error!("Failed to update fee estimates: {e}");
-                // Continue running despite errors
-            }
+            self.collect().await;
         }
     }
 
-    /// Updates fee estimates by collecting fresh mempool data
-    async fn update_fee_estimates(&self) -> Result<(), CollectorError> {
-        debug!("Updating fee estimates");
+    /// Fetches the mempool and updates the fee estimates. A failure is logged and remembered.
+    pub async fn collect(self: &Arc<Self>) {
+        let Err(e) = self.try_collect().await else {
+            return;
+        };
+        let failure = match &e {
+            CollectorError::RpcError(e) => e.public_reason(),
+            _ => "internal error",
+        };
+        // The alternate format also shows causes, such as a refused connection.
+        error!(
+            "Mempool collection failed: {e:#}",
+            e = anyhow::Error::from(e)
+        );
+        self.status.write().await.failure = Some(failure);
+    }
 
-        // Fetch current mempool data from Bitcoin Core
+    async fn try_collect(self: &Arc<Self>) -> Result<(), CollectorError> {
         let (height, transactions) = self.bitcoin_client.get_height_and_mempool().await?;
+        let this = self.clone();
+        spawn_blocking(move || {
+            let snapshot = MempoolSnapshot::from_transactions(transactions, height, Utc::now());
+            this.record(snapshot)
+        })
+        .await?
+    }
 
-        // Create snapshot
-        let snapshot = MempoolSnapshot::from_transactions(transactions, height, Utc::now());
-
-        // Save snapshot to disk
-        self.snapshot_store.save_snapshot(&snapshot)?;
-
-        // Update latest snapshot
-        {
-            let mut latest = self.latest_snapshot.write().await;
-            *latest = Some(snapshot.clone());
+    /// Adds a new snapshot to the history and calculates the fee estimates from it.
+    fn record(&self, snapshot: MempoolSnapshot) -> Result<(), CollectorError> {
+        // Fees come from memory, so they are right even when the disk is full.
+        if let Err(e) = self.snapshot_store.save_snapshot(&snapshot) {
+            error!("Failed to save a snapshot. It will be missing after a restart: {e}");
         }
 
-        // Get last 24 hours of snapshots for estimation
-        let snapshots = self.snapshot_store.get_recent_snapshots(24)?;
+        let mut history = self.history.blocking_write();
+        // Later ones exist when the clock was set back. They would count as the newest.
+        let times = snapshot.timestamp - HISTORY..snapshot.timestamp;
+        history.retain(|old| times.contains(&old.timestamp));
+        history.push(compact(snapshot));
+        let history = history.downgrade();
 
-        if !snapshots.is_empty() {
-            // Calculate new fee estimates
-            match self.fee_estimator.calculate_estimates(&snapshots, None) {
-                Ok(estimate) => {
-                    info!(
-                        "Successfully calculated fee estimates with {} block targets",
-                        estimate.estimates.len()
-                    );
-
-                    // Update latest estimate
-                    let mut latest = self.latest_estimate.write().await;
-                    *latest = Some(estimate);
-                }
-                Err(e) => {
-                    warn!("Failed to calculate fee estimates: {e}");
-                }
-            }
-        } else {
-            warn!("No historical snapshots available for fee estimation");
-        }
-
+        let estimate = self.fee_estimator.calculate_estimates(&history, None)?;
+        info!(
+            "Calculated fee estimates for {targets} block targets from {snapshots} snapshots",
+            targets = estimate.estimates.len(),
+            snapshots = history.len()
+        );
+        *self.status.blocking_write() = Status {
+            estimate: Some(estimate),
+            last_success: Some(Instant::now()),
+            failure: None,
+        };
         Ok(())
     }
 
-    /// Gets the latest fee estimate
-    pub async fn get_latest_estimate(&self) -> Option<FeeEstimate> {
-        self.latest_estimate.read().await.clone()
-    }
-
-    /// Gets the latest mempool snapshot
-    #[allow(dead_code)]
-    pub async fn get_latest_snapshot(&self) -> Option<MempoolSnapshot> {
-        self.latest_snapshot.read().await.clone()
-    }
-
-    /// Initialize estimates from stored snapshots (for testing)
-    #[doc(hidden)]
-    #[allow(dead_code)]
-    pub async fn initialize_from_store(&self) -> Result<(), CollectorError> {
-        // Get recent snapshots
-        let snapshots = self.snapshot_store.get_recent_snapshots(24)?;
-
-        if !snapshots.is_empty() {
-            // Calculate fee estimates
-            match self.fee_estimator.calculate_estimates(&snapshots, None) {
-                Ok(estimate) => {
-                    info!(
-                        "Initialized with fee estimates for {} block targets",
-                        estimate.estimates.len()
-                    );
-
-                    // Update latest estimate
-                    let mut latest = self.latest_estimate.write().await;
-                    *latest = Some(estimate);
-
-                    // Also set a snapshot if we have one
-                    if let Some(snapshot) = snapshots.last() {
-                        let mut latest_snap = self.latest_snapshot.write().await;
-                        *latest_snap = Some(snapshot.clone());
-                    }
-                }
-                Err(e) => {
-                    warn!("Failed to calculate initial fee estimates: {e}");
-                    return Err(CollectorError::EstimationError(e));
-                }
+    /// Reads the snapshots of the last 24 hours from the disk. With `estimate`, the fees from
+    /// them are served until the first collection.
+    pub async fn load_history(self: &Arc<Self>, estimate: bool) -> Result<(), CollectorError> {
+        let this = self.clone();
+        spawn_blocking(move || {
+            let now = Utc::now();
+            let snapshots = this.snapshot_store.get_snapshots(now - HISTORY, now)?;
+            info!("Loaded {count} snapshots", count = snapshots.len());
+            if estimate && !snapshots.is_empty() {
+                let estimate = this.fee_estimator.calculate_estimates(&snapshots, None)?;
+                this.status.blocking_write().estimate = Some(estimate);
             }
-        }
+            *this.history.blocking_write() = snapshots;
+            Ok(())
+        })
+        .await?
+    }
 
-        Ok(())
+    /// Why the fees can't be trusted now, or `None` if they can: a collection must have succeeded
+    /// within three intervals, and never less than 90 seconds. Holds nothing private.
+    pub async fn problem(&self) -> Option<String> {
+        self.problem_in(&*self.status.read().await)
+    }
+
+    fn problem_in(&self, status: &Status) -> Option<String> {
+        let limit = self.interval.saturating_mul(3).max(Duration::from_secs(90));
+        let problem = match status.last_success.map(|time| time.elapsed()) {
+            Some(age) if age < limit => return None,
+            Some(age) => format!(
+                "The last successful mempool collection was {seconds} seconds ago",
+                seconds = age.as_secs()
+            ),
+            None => "No mempool collection has succeeded yet".to_string(),
+        };
+        Some(match status.failure {
+            Some(failure) => format!("{problem}: {failure}"),
+            None => problem,
+        })
+    }
+
+    /// Gets the latest fee estimate, and whether it is too old to trust
+    pub async fn get_latest_estimate(&self) -> Option<(FeeEstimate, bool)> {
+        let status = self.status.read().await;
+        let stale = self.problem_in(&status).is_some();
+        status.estimate.clone().map(|estimate| (estimate, stale))
     }
 
     /// Calculates fee estimates for a specific block target
     pub async fn get_estimate_for_blocks(
-        &self,
+        self: &Arc<Self>,
         num_blocks: f64,
     ) -> Result<FeeEstimate, CollectorError> {
-        // Get recent snapshots
-        let snapshots = self.snapshot_store.get_recent_snapshots(24)?;
-
-        debug!(
-            "get_estimate_for_blocks: num_blocks={}, snapshots_count={}",
-            num_blocks,
-            snapshots.len()
-        );
-
-        if snapshots.is_empty() {
-            return Ok(FeeEstimate::empty(Utc::now()));
-        }
-
-        // Calculate estimates for specific target
-        let estimate = self
-            .fee_estimator
-            .calculate_estimates(&snapshots, Some(num_blocks))?;
-
-        debug!(
-            "get_estimate_for_blocks: estimate has {} targets",
-            estimate.estimates.len()
-        );
-
-        Ok(estimate)
+        self.limited(&self.calculations, move |this| {
+            let history = this.history.blocking_read();
+            Ok(this
+                .fee_estimator
+                .calculate_estimates(&history, Some(num_blocks))?)
+        })
+        .await
     }
 
-    /// Gets fee estimate for a historical timestamp
-    pub async fn get_estimate_for_timestamp(
-        &self,
-        timestamp: i64,
+    /// Gets fee estimate for a time in the past, from the 24 hours before it
+    pub async fn get_estimate_for_time(
+        self: &Arc<Self>,
+        time: DateTime<Utc>,
     ) -> Result<FeeEstimate, CollectorError> {
-        let datetime = DateTime::from_timestamp(timestamp, 0)
-            .ok_or(PersistenceError::InvalidTimestamp(timestamp))?;
+        self.limited(&self.history_reads, move |this| {
+            let snapshots = this.snapshot_store.get_snapshots(time - HISTORY, time)?;
+            Ok(this.fee_estimator.calculate_estimates(&snapshots, None)?)
+        })
+        .await
+    }
 
-        // Get snapshots from 24 hours before the target time
-        let start = datetime - chrono::Duration::days(1);
-        let snapshots = self.snapshot_store.get_snapshots(start, datetime)?;
+    /// Runs work for a request off the threads that serve requests, or refuses it when `limit`
+    /// is reached. The work counts until it ends, even if the client is gone.
+    async fn limited<T: Send + 'static>(
+        self: &Arc<Self>,
+        limit: &Arc<Semaphore>,
+        work: impl FnOnce(&Self) -> Result<T, CollectorError> + Send + 'static,
+    ) -> Result<T, CollectorError> {
+        let permit = limit.clone().try_acquire_owned();
+        let permit = permit.map_err(|_| CollectorError::Busy)?;
+        let this = self.clone();
+        spawn_blocking(move || {
+            let _permit = permit;
+            work(&this)
+        })
+        .await?
+    }
 
-        if snapshots.is_empty() {
-            return Ok(FeeEstimate::empty(datetime));
+    /// Deletes snapshots older than `days_to_keep` once a day
+    pub async fn run_cleanup(self: Arc<Self>, days_to_keep: i64) {
+        let mut interval = interval(Duration::from_secs(24 * 60 * 60));
+        loop {
+            interval.tick().await;
+            let this = self.clone();
+            let cleanup = move || this.snapshot_store.cleanup_old_snapshots(days_to_keep);
+            let deleted = spawn_blocking(cleanup).await.map_err(CollectorError::from);
+            match deleted.and_then(|deleted| Ok(deleted?)) {
+                Ok(deleted) => info!("Deleted {deleted} old snapshot directories"),
+                Err(e) => error!("Cleanup failed: {e}"),
+            }
         }
+    }
+}
 
-        let estimate = self.fee_estimator.calculate_estimates(&snapshots, None)?;
-        Ok(estimate)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bitcoin::MockBitcoinClient;
+    use tempfile::TempDir;
+
+    fn collector() -> (Arc<MempoolCollector>, TempDir) {
+        let dir = TempDir::new().unwrap();
+        let collector = MempoolCollector::new(
+            BitcoinClient::Mock(MockBitcoinClient::new()),
+            SnapshotStore::new(dir.path()).unwrap(),
+            FeeEstimator::new(),
+            Duration::from_secs(30),
+        );
+        (Arc::new(collector), dir)
     }
 
-    /// Performs cleanup of old snapshots
-    pub async fn cleanup_old_snapshots(&self, days_to_keep: i64) -> Result<usize, CollectorError> {
-        info!("Cleaning up snapshots older than {days_to_keep} days");
-        let deleted = self.snapshot_store.cleanup_old_snapshots(days_to_keep)?;
-        info!("Deleted {deleted} old snapshot directories");
-        Ok(deleted)
+    #[tokio::test]
+    async fn requests_beyond_the_limit_are_refused() {
+        let (collector, _dir) = collector();
+        let target = || collector.get_estimate_for_blocks(6.0);
+        let past = || collector.get_estimate_for_time(Utc::now());
+        for (limit, count) in [
+            (&collector.calculations, MAX_CALCULATIONS),
+            (&collector.history_reads, MAX_HISTORY_READS),
+        ] {
+            let taken = limit.clone().try_acquire_many_owned(count as u32).unwrap();
+            let is_target = count == MAX_CALCULATIONS;
+            assert_eq!(
+                matches!(target().await, Err(CollectorError::Busy)),
+                is_target
+            );
+            assert_eq!(
+                matches!(past().await, Err(CollectorError::Busy)),
+                !is_target
+            );
+            // Collections are never refused.
+            collector.collect().await;
+            assert_eq!(collector.problem().await, None);
+            drop(taken);
+            assert!(target().await.is_ok() && past().await.is_ok());
+        }
     }
 
-    /// Tests the Bitcoin RPC connection
-    #[allow(dead_code)]
-    pub async fn test_connection(&self) -> Result<(), CollectorError> {
-        self.bitcoin_client.test_connection().await?;
-        Ok(())
+    #[test]
+    fn the_history_is_the_day_before_the_newest_snapshot() {
+        let (collector, _dir) = collector();
+        let now = Utc::now();
+        // The last step is a clock that is set back.
+        for (hours, expected) in [(-26, 1), (-20, 2), (-1, 2), (1, 3), (0, 3)] {
+            let time = now + chrono::Duration::hours(hours);
+            collector.record(MempoolSnapshot::empty(1, time)).unwrap();
+            let history = collector.history.blocking_read();
+            assert_eq!(history.len(), expected, "{hours}");
+            assert_eq!(history.last().unwrap().timestamp, time);
+        }
     }
 }

@@ -1,89 +1,124 @@
-//! Command-line interface configuration
+//! Command-line flags
 
-use anyhow::{Context, Result};
-use bitcoin_augur::FeeEstimator;
 use clap::Parser;
 
 /// Bitcoin Augur Server CLI
+///
+/// Every setting can also come from an environment variable or a configuration file. A flag wins
+/// over the environment, the environment over the file, and the file over the default.
 #[derive(Parser)]
-#[command(author, version, about, long_about = None)]
+#[command(author, version, about, long_about)]
 pub struct Cli {
     // Server options
-    /// Host to bind the server to
-    #[arg(short = 'H', long, default_value = "0.0.0.0")]
-    pub host: String,
+    /// Host to bind the server to [default: 0.0.0.0]
+    #[arg(short = 'H', long)]
+    pub host: Option<String>,
 
-    /// Port to listen on
-    #[arg(short, long, default_value_t = 8080)]
-    pub port: u16,
+    /// Port to listen on [default: 8080]
+    #[arg(short, long)]
+    pub port: Option<u16>,
 
     // Bitcoin RPC options
-    /// Bitcoin Core RPC URL
-    #[arg(long, default_value = "http://localhost:8332")]
-    pub rpc_url: String,
+    /// Bitcoin Core RPC URL [default: http://localhost:8332]
+    #[arg(long)]
+    pub rpc_url: Option<String>,
 
     /// Bitcoin Core RPC username
     #[arg(long)]
     pub rpc_username: Option<String>,
 
-    /// Bitcoin Core RPC password
+    /// Bitcoin Core RPC password. Other users of this machine can read flags, so prefer the
+    /// environment variable AUGUR_BITCOIN_RPC_PASSWORD.
     #[arg(long)]
     pub rpc_password: Option<String>,
 
-    /// Path to Bitcoin Core cookie file (defaults to ~/.bitcoin/.cookie if no auth provided)
+    /// Path to the Bitcoin Core cookie file [default without any credentials: ~/.bitcoin/.cookie]
     #[arg(long)]
     pub rpc_cookie_file: Option<String>,
 
-    // Data persistence
-    /// Directory for storing mempool snapshots
-    #[arg(short, long, default_value = "mempool_data")]
-    pub data_dir: String,
+    /// Seconds to wait for a connection to Bitcoin Core [default: 10]
+    #[arg(long)]
+    pub rpc_connect_timeout_secs: Option<u64>,
 
-    /// Days to keep old snapshots
-    #[arg(long, default_value_t = 30)]
-    pub cleanup_days: i64,
+    /// Seconds to wait for the complete answer of Bitcoin Core. A full mempool takes it a while.
+    /// [default: 120]
+    #[arg(long)]
+    pub rpc_timeout_secs: Option<u64>,
+
+    // Data persistence
+    /// Directory for storing mempool snapshots [default: mempool_data]
+    #[arg(short, long)]
+    pub data_dir: Option<String>,
+
+    /// Days to keep old snapshots [default: 30]
+    #[arg(long)]
+    pub cleanup_days: Option<i64>,
 
     // Collection settings
-    /// Mempool collection interval in seconds
-    #[arg(long, default_value_t = 30)]
-    pub interval_secs: u64,
+    /// Mempool collection interval in seconds [default: 30]
+    #[arg(long)]
+    pub interval_secs: Option<u64>,
 
     /// Lowest fee rate to count and to quote, in sat/vB. Use the node's minimum relay fee rate,
-    /// for example 0.1 for Bitcoin Core 29.1 or later.
-    #[arg(long, default_value_t = FeeEstimator::DEFAULT_MIN_FEE_RATE)]
-    pub min_fee_rate: f64,
+    /// for example 0.1 for Bitcoin Core 29.1 or later. [default: 1]
+    #[arg(long)]
+    pub min_fee_rate: Option<f64>,
 
     // Test mode
     /// Enable test mode with mock Bitcoin client
     #[arg(long)]
     pub test_mode: bool,
 
-    /// Use mock data in test mode
+    /// Accepted for compatibility. Test mode always uses mock data.
     #[arg(long)]
     pub use_mock_data: bool,
 
     // Logging
-    /// Log filter (e.g., "bitcoin_augur_server=debug,bitcoin_augur=info")
-    #[arg(long, default_value = "bitcoin_augur_server=info,bitcoin_augur=info")]
-    pub log_filter: String,
+    /// Log filter, such as "debug" or "bitcoin_augur_server=debug,bitcoin_augur=info"
+    /// [default: bitcoin_augur_server=info,bitcoin_augur=info]
+    #[arg(long)]
+    pub log_filter: Option<String>,
 
     // Existing options
-    /// Initialize fee estimates from stored snapshots on startup
+    /// Serve fee estimates from stored snapshots until the first collection
     #[arg(long)]
     pub init_from_store: bool,
 
-    /// Path to configuration file (overridden by CLI args)
+    /// Path to configuration file [default: augur.toml, augur.yaml and augur.json, if they exist]
     #[arg(short, long)]
     pub config: Option<String>,
 }
 
-/// Read Bitcoin Core cookie file and extract credentials
-pub fn read_cookie_file(path: &str) -> Result<(String, String)> {
-    let contents = std::fs::read_to_string(path)
-        .with_context(|| format!("Failed to read cookie file: {path}"))?;
-    let parts: Vec<&str> = contents.trim().split(':').collect();
-    if parts.len() != 2 {
-        anyhow::bail!("Invalid cookie file format (expected username:password)");
+impl Cli {
+    /// Every setting by its key in the configuration file, with its value if the flag was given.
+    pub fn settings(&self) -> Vec<(&'static str, Option<String>)> {
+        fn text(value: &Option<impl ToString>) -> Option<String> {
+            value.as_ref().map(ToString::to_string)
+        }
+        fn switch(given: bool) -> Option<String> {
+            given.then(|| "true".to_string())
+        }
+        let interval_ms = self.interval_secs.map(|s| s.saturating_mul(1000));
+        vec![
+            ("server.host", self.host.clone()),
+            ("server.port", text(&self.port)),
+            ("bitcoin_rpc.url", self.rpc_url.clone()),
+            ("bitcoin_rpc.username", self.rpc_username.clone()),
+            ("bitcoin_rpc.password", self.rpc_password.clone()),
+            ("bitcoin_rpc.cookie_file", self.rpc_cookie_file.clone()),
+            (
+                "bitcoin_rpc.connect_timeout_secs",
+                text(&self.rpc_connect_timeout_secs),
+            ),
+            ("bitcoin_rpc.timeout_secs", text(&self.rpc_timeout_secs)),
+            ("persistence.data_directory", self.data_dir.clone()),
+            ("persistence.cleanup_days", text(&self.cleanup_days)),
+            ("persistence.init_from_store", switch(self.init_from_store)),
+            ("collector.interval_ms", text(&interval_ms)),
+            ("collector.min_fee_rate", text(&self.min_fee_rate)),
+            ("test_mode.enabled", switch(self.test_mode)),
+            ("test_mode.use_mock_data", switch(self.use_mock_data)),
+            ("log.filter", self.log_filter.clone()),
+        ]
     }
-    Ok((parts[0].to_string(), parts[1].to_string()))
 }

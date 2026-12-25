@@ -1,0 +1,178 @@
+//! What a server that nobody watches does when its node or its disk fails.
+
+use axum::http::{Request, StatusCode};
+use bitcoin_augur::{FeeEstimator, MempoolSnapshot};
+use bitcoin_augur_server::bitcoin::{BitcoinClient, BitcoinRpcClient, BitcoinRpcConfig, RpcAuth};
+use bitcoin_augur_server::persistence::SnapshotStore;
+use bitcoin_augur_server::server::create_app;
+use bitcoin_augur_server::service::MempoolCollector;
+use chrono::Utc;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use std::time::Duration;
+use tempfile::TempDir;
+use tower::ServiceExt;
+use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
+
+struct Server {
+    collector: Arc<MempoolCollector>,
+    node: MockServer,
+    data: TempDir,
+}
+
+impl Server {
+    async fn new(interval: Duration) -> anyhow::Result<Self> {
+        let node = MockServer::start().await;
+        let data = TempDir::new()?;
+        let client = BitcoinRpcClient::new(BitcoinRpcConfig {
+            url: node.uri(),
+            auth: RpcAuth::Password {
+                username: "rpcuser".to_string(),
+                password: "hunter2".to_string(),
+            },
+            connect_timeout: Duration::from_millis(300),
+            timeout: Duration::from_millis(300),
+        })?;
+        let collector = Arc::new(MempoolCollector::new(
+            BitcoinClient::Real(client),
+            SnapshotStore::new(data.path())?,
+            FeeEstimator::new(),
+            interval,
+        ));
+        Ok(Self {
+            collector,
+            node,
+            data,
+        })
+    }
+
+    async fn collect(&self, node_says: &ResponseTemplate) {
+        self.node.reset().await;
+        let mock = Mock::given(any()).respond_with(node_says.clone());
+        mock.mount(&self.node).await;
+        self.collector.collect().await;
+    }
+
+    /// Answers of the API hold nothing about the node or the disk.
+    async fn get(&self, path: &str) -> anyhow::Result<(StatusCode, Value)> {
+        let request = Request::builder()
+            .uri(path)
+            .body(axum::body::Body::empty())?;
+        let response = create_app(self.collector.clone()).oneshot(request).await?;
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), 100_000).await?;
+        let text = String::from_utf8(body.to_vec())?;
+        let port = self.node.address().port().to_string();
+        let data = self.data.path().to_str().unwrap();
+        for private in ["127.0.0.1", "localhost", &port, "rpcuser", "hunter2", data] {
+            assert!(!text.contains(private), "{private} in {text}");
+        }
+        Ok((status, serde_json::from_str(&text).unwrap_or(json!(text))))
+    }
+}
+
+fn mempool(entries: Value) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!([
+        {
+            "result": {"blocks": 850_000, "initialblockdownload": false},
+            "error": null,
+            "id": "height"
+        },
+        {"result": {"loaded": true}, "error": null, "id": "info"},
+        {"result": entries, "error": null, "id": "mempool"},
+    ]))
+}
+
+async fn wait(duration: Duration) {
+    tokio::time::pause();
+    tokio::time::advance(duration).await;
+    tokio::time::resume();
+}
+
+#[tokio::test]
+async fn health_and_fees_tell_when_collections_fail() -> anyhow::Result<()> {
+    let good = mempool(json!({"a": {"weight": 400, "fees": {"base": 0.00001}}}));
+    // Three intervals, but never less than 90 seconds
+    for (interval, limit) in [(1, 90), (40, 120)] {
+        let server = Server::new(Duration::from_secs(interval)).await?;
+        let (status, body) = server.get("/health").await?;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["message"], "No mempool collection has succeeded yet");
+        assert_eq!(
+            server.get("/fees").await?.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(server.get("/fees/target/6").await?.1["stale"], true);
+
+        for (bad, reason) in [
+            (good.clone().set_delay(Duration::from_secs(60)), "in time"),
+            (ResponseTemplate::new(401), "refused the credentials"),
+            (mempool(json!({"a": {}})), "entries that can't be read"),
+        ] {
+            server.collect(&good).await;
+            assert_eq!(server.get("/health").await?, (StatusCode::OK, json!("OK")));
+            let (_, fresh) = server.get("/fees").await?;
+            assert_eq!(fresh.get("stale"), None);
+            assert_eq!(server.get("/fees/target/6").await?.1.get("stale"), None);
+
+            wait(Duration::from_secs(limit - 2)).await;
+            server.collect(&bad).await;
+            assert_eq!(server.get("/health").await?.0, StatusCode::OK);
+
+            wait(Duration::from_secs(2)).await;
+            let (status, body) = server.get("/health").await?;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            let message = body["message"].as_str().unwrap();
+            assert!(message.contains(reason), "{message}");
+            assert!(
+                message.contains(&format!(" {limit} seconds ago")),
+                "{message}"
+            );
+
+            let (status, mut stale) = server.get("/fees").await?;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(stale["stale"].take(), true);
+            assert_eq!(stale["mempool_update_time"], fresh["mempool_update_time"]);
+            assert_eq!(server.get("/fees/target/6").await?.1["stale"], true);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn requests_and_collections_do_not_need_the_disk() -> anyhow::Result<()> {
+    let server = Server::new(Duration::from_secs(30)).await?;
+    let store = SnapshotStore::new(server.data.path())?;
+    for minutes in [20, 10] {
+        let time = Utc::now() - chrono::Duration::minutes(minutes);
+        store.save_snapshot(&MempoolSnapshot::new(
+            850_000,
+            time,
+            [(200, 9_000_000)].into(),
+        ))?;
+    }
+    server.collector.load_history(true).await?;
+    let (_, loaded) = server.get("/fees/target/6").await?;
+    assert_eq!(
+        loaded["estimates"]["6"]["probabilities"]
+            .as_object()
+            .unwrap()
+            .len(),
+        5
+    );
+
+    // No directory can be made below a file.
+    std::fs::remove_dir_all(server.data.path())?;
+    std::fs::write(server.data.path(), "")?;
+    assert_eq!(server.get("/fees/target/6").await?.1, loaded);
+    server
+        .collect(&mempool(
+            json!({"a": {"weight": 400, "fees": {"base": 0.1}}}),
+        ))
+        .await;
+    assert_eq!(server.get("/health").await?.0, StatusCode::OK);
+    let (_, collected) = server.get("/fees").await?;
+    assert_eq!(collected["estimates"].as_object().unwrap().len(), 11);
+    std::fs::remove_file(server.data.path())?;
+    Ok(())
+}
