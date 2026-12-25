@@ -30,11 +30,12 @@ pub fn create_app(collector: Arc<MempoolCollector>) -> Router {
         // Add shared state
         .with_state(collector)
         // Add middleware
+        // At the default level a client can't fill the log, or slow others down by it.
         .layer(
             TraceLayer::new_for_http()
-                .make_span_with(DefaultMakeSpan::new().level(Level::INFO))
-                .on_request(DefaultOnRequest::new().level(Level::INFO))
-                .on_response(DefaultOnResponse::new().level(Level::INFO)),
+                .make_span_with(DefaultMakeSpan::new().level(Level::DEBUG))
+                .on_request(DefaultOnRequest::new().level(Level::DEBUG))
+                .on_response(DefaultOnResponse::new().level(Level::DEBUG)),
         )
         .layer(
             CorsLayer::new()

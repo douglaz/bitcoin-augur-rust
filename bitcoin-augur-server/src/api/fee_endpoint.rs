@@ -4,7 +4,7 @@ use axum::{
 };
 use bitcoin_augur::FeeEstimator;
 use std::sync::Arc;
-use tracing::{debug, info, warn};
+use tracing::debug;
 
 use super::error::ApiError;
 use super::models::{transform_fee_estimate, FeeEstimateResponse};
@@ -14,10 +14,10 @@ use crate::service::MempoolCollector;
 pub async fn get_fees(
     State(collector): State<Arc<MempoolCollector>>,
 ) -> Result<Json<FeeEstimateResponse>, ApiError> {
-    info!("Received request for fee estimates");
+    debug!("Received request for fee estimates");
 
     let (estimate, stale) = collector.get_latest_estimate().await.ok_or_else(|| {
-        warn!("No fee estimates available yet");
+        debug!("No fee estimates available yet");
         ApiError::ServiceUnavailable("No fee estimates available yet".to_string())
     })?;
     let response = transform_fee_estimate(estimate, stale);
@@ -37,13 +37,13 @@ pub async fn get_fee_for_target(
     const MIN: f64 = FeeEstimator::MIN_NUM_BLOCKS;
     const MAX: f64 = FeeEstimator::MAX_BLOCK_TARGET;
     if !(MIN..=MAX).contains(&num_blocks) {
-        warn!("Invalid num_blocks parameter: {num_blocks}");
+        debug!("Invalid num_blocks parameter: {num_blocks}");
         return Err(ApiError::BadRequest(format!(
             "Invalid number of blocks: must be between {MIN} and {MAX}"
         )));
     }
 
-    info!(
+    debug!(
         "Received request for fee estimates targeting {} blocks",
         num_blocks
     );

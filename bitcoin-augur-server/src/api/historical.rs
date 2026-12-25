@@ -5,7 +5,7 @@ use axum::{
 use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
 use std::sync::Arc;
-use tracing::info;
+use tracing::debug;
 
 use super::error::ApiError;
 use super::models::{transform_fee_estimate, FeeEstimateResponse};
@@ -23,7 +23,7 @@ pub async fn get_historical_fee(
     Query(HistoricalQuery { timestamp }): Query<HistoricalQuery>,
     State(collector): State<Arc<MempoolCollector>>,
 ) -> Result<Json<FeeEstimateResponse>, ApiError> {
-    info!("Received request for historical fee estimates at timestamp {timestamp}");
+    debug!("Received request for historical fee estimates at timestamp {timestamp}");
 
     let bad_request = |message: &str| Err(ApiError::BadRequest(message.to_string()));
     let now = Utc::now();
