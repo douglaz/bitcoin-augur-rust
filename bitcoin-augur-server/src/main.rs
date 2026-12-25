@@ -87,7 +87,9 @@ async fn main() -> Result<()> {
         .context("Failed to initialize snapshot store")?;
 
     // Initialize fee estimator
-    let fee_estimator = FeeEstimator::new();
+    let fee_estimator = FeeEstimator::new()
+        .with_min_fee_rate(cli.min_fee_rate)
+        .context("Invalid --min-fee-rate")?;
 
     // Create mempool collector
     let collector = Arc::new(MempoolCollector::new(

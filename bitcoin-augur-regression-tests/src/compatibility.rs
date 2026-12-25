@@ -106,7 +106,7 @@ impl CompatibilityTests {
             ("negative", "-1"),
             ("zero", "0"),
             ("non-numeric", "abc"),
-            ("too_large", "10000"),
+            ("above_144", "145"),
         ];
 
         for (test_case, value) in invalid_targets {
@@ -176,7 +176,7 @@ impl CompatibilityTests {
                         results.add_pass(test_name, "Responses match");
                     } else {
                         let msg = format!("{count} differences found", count = differences.len());
-                        results.add_warning(test_name, &msg);
+                        results.add_fail(test_name, &msg);
                         for diff in &differences {
                             debug!("  - {diff}");
                         }
@@ -200,7 +200,7 @@ impl CompatibilityTests {
                         if differences.is_empty() {
                             results.add_pass(&test_name, "Responses match");
                         } else {
-                            results.add_warning(
+                            results.add_fail(
                                 &test_name,
                                 &format!("{count} differences", count = differences.len()),
                             );
@@ -332,7 +332,6 @@ impl CompatibilityTests {
 pub struct TestResults {
     passed: Vec<TestResult>,
     failed: Vec<TestResult>,
-    warnings: Vec<TestResult>,
     start_time: std::time::Instant,
 }
 
@@ -346,7 +345,6 @@ impl TestResults {
         Self {
             passed: Vec::new(),
             failed: Vec::new(),
-            warnings: Vec::new(),
             start_time: std::time::Instant::now(),
         }
     }
@@ -375,18 +373,6 @@ impl TestResults {
         );
     }
 
-    pub fn add_warning(&mut self, name: &str, message: &str) {
-        self.warnings.push(TestResult {
-            name: name.to_string(),
-            message: message.to_string(),
-        });
-        println!(
-            "{symbol} {name}: {msg}",
-            symbol = "⚠".yellow(),
-            msg = message.yellow()
-        );
-    }
-
     pub fn print_summary(&self) {
         let duration = self.start_time.elapsed();
 
@@ -399,14 +385,6 @@ impl TestResults {
             count = self.passed.len().to_string().green(),
             symbol = "✓".green()
         );
-
-        if !self.warnings.is_empty() {
-            println!(
-                "Warnings: {count} {symbol}",
-                count = self.warnings.len().to_string().yellow(),
-                symbol = "⚠".yellow()
-            );
-        }
 
         if !self.failed.is_empty() {
             println!(
@@ -441,6 +419,6 @@ impl TestResults {
 
     #[allow(dead_code)]
     pub fn total_tests(&self) -> usize {
-        self.passed.len() + self.failed.len() + self.warnings.len()
+        self.passed.len() + self.failed.len()
     }
 }

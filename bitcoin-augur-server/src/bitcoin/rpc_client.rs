@@ -191,8 +191,8 @@ impl BitcoinRpcClient {
                     .unwrap_or(0);
 
                 if weight > 0 {
-                    // Convert BTC to satoshis
-                    let fee_sats = (entry.fees.base * 100_000_000.0) as u64;
+                    // Convert BTC to satoshis. The product is often just below the whole number.
+                    let fee_sats = (entry.fees.base * 100_000_000.0).round() as u64;
 
                     transactions.push(MempoolTransaction::new(weight, fee_sats));
                 }
@@ -397,7 +397,7 @@ mod tests {
                             "tx2": {
                                 "vsize": 150,
                                 "fees": {
-                                    "base": 0.00002000
+                                    "base": 0.00000116
                                 }
                             }
                         },
@@ -421,7 +421,7 @@ mod tests {
 
         // Check second transaction (weight calculated from vsize)
         assert_eq!(result.1[1].weight, 600); // 150 * 4
-        assert_eq!(result.1[1].fee, 2000); // 0.00002 BTC = 2000 sats
+        assert_eq!(result.1[1].fee, 116); // 0.00000116 * 1e8 is just below 116
     }
 
     #[tokio::test]

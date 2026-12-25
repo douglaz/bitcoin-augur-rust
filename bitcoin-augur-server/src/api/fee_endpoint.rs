@@ -4,6 +4,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use bitcoin_augur::FeeEstimator;
 use std::sync::Arc;
 use tracing::{debug, info, warn};
 
@@ -40,12 +41,14 @@ pub async fn get_fee_for_target(
     Path(num_blocks): Path<f64>,
     State(collector): State<Arc<MempoolCollector>>,
 ) -> Result<Response, ApiError> {
-    // Validate num_blocks parameter
-    if num_blocks <= 0.0 || num_blocks > 1000.0 || !num_blocks.is_finite() {
+    // Refuse before reading any snapshots. NaN is outside every range.
+    const MIN: f64 = FeeEstimator::MIN_NUM_BLOCKS;
+    const MAX: f64 = FeeEstimator::MAX_BLOCK_TARGET;
+    if !(MIN..=MAX).contains(&num_blocks) {
         warn!("Invalid num_blocks parameter: {num_blocks}");
-        return Err(ApiError::BadRequest(
-            "Invalid number of blocks: must be between 1 and 1000".to_string(),
-        ));
+        return Err(ApiError::BadRequest(format!(
+            "Invalid number of blocks: must be between {MIN} and {MAX}"
+        )));
     }
 
     info!(

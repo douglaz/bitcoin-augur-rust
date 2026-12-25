@@ -1,5 +1,7 @@
 #![no_main]
 
+use bitcoin_augur::{FeeEstimator, MempoolSnapshot};
+use chrono::DateTime;
 use libfuzzer_sys::fuzz_target;
 
 // Fuzz the API endpoint parameter validation
@@ -14,15 +16,13 @@ fuzz_target!(|data: &[u8]| {
         data[4], data[5], data[6], data[7],
     ]);
     
-    // This mimics the validation from get_fee_for_target
-    let _is_valid = num_blocks > 0.0 && num_blocks <= 1000.0 && num_blocks.is_finite();
-    
-    // Test various edge cases
-    if !num_blocks.is_nan() && !num_blocks.is_infinite() {
-        let _ = num_blocks.floor();
-        let _ = num_blocks.ceil();
-        let _ = num_blocks.round();
-    }
+    // Any number must be refused or answered, never crash
+    let snapshots = [0, 60].map(|seconds| {
+        let time = DateTime::from_timestamp(1_760_000_000 + seconds, 0).unwrap();
+        MempoolSnapshot::empty(900_000, time)
+    });
+    let result = FeeEstimator::new().calculate_estimates(&snapshots, Some(num_blocks));
+    assert_eq!(result.is_ok(), (3.0..=144.0).contains(&num_blocks));
     
     // Test timestamp parameter parsing
     if data.len() >= 16 {
@@ -32,7 +32,6 @@ fuzz_target!(|data: &[u8]| {
         ]);
         
         // This should handle any timestamp value without panicking
-        use chrono::DateTime;
         let _ = DateTime::from_timestamp(timestamp, 0);
     }
 });

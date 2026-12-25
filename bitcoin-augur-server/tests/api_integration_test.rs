@@ -1,263 +1,147 @@
+//! The HTTP API must serve what Block's Augur 0.3.3 answers for the same snapshots.
+
+#[path = "../../bitcoin-augur/tests/reference/scenarios.rs"]
+mod scenarios;
+
 use axum::http::StatusCode;
 use bitcoin_augur::{FeeEstimator, MempoolSnapshot};
-use bitcoin_augur_server::bitcoin::{BitcoinClient, BitcoinRpcClient, BitcoinRpcConfig};
+use bitcoin_augur_server::bitcoin::{BitcoinClient, MockBitcoinClient};
 use bitcoin_augur_server::persistence::SnapshotStore;
 use bitcoin_augur_server::server::create_app;
 use bitcoin_augur_server::service::MempoolCollector;
 use chrono::Utc;
-use std::collections::BTreeMap;
+use serde_json::{json, Value};
 use std::sync::Arc;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
-/// Create test app with mock collector
-/// Returns both the app and the TempDir to keep it alive
-async fn create_test_app() -> anyhow::Result<(axum::Router, TempDir)> {
-    let temp_dir = TempDir::new()?;
-    let config = BitcoinRpcConfig {
-        url: "http://localhost:8332".to_string(),
-        username: "test".to_string(),
-        password: "test".to_string(),
-    };
+const ANSWERS: &str = include_str!("../../bitcoin-augur/tests/reference/answers-0.3.3.tsv");
 
-    let bitcoin_client = BitcoinClient::Real(BitcoinRpcClient::new(config));
-    let snapshot_store = SnapshotStore::new(temp_dir.path())?;
-    let fee_estimator = FeeEstimator::new();
-
-    // Save test snapshots to persistence
-    let snapshots = create_test_snapshots();
-    for snapshot in &snapshots {
-        snapshot_store.save_snapshot(snapshot)?;
+/// The recorded answers in the format of the API. Targets without any quote are left out.
+fn recorded(floor: &str, id: &str) -> Value {
+    let mut estimates = json!({});
+    for line in ANSWERS.lines() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        if fields[..2] != [floor, id] {
+            continue;
+        }
+        let quotes = ["0.05", "0.20", "0.50", "0.80", "0.95"]
+            .iter()
+            .zip(&fields[3..]);
+        for (probability, fee) in quotes {
+            if let Ok(fee) = fee.parse::<f64>() {
+                estimates[fields[2]]["probabilities"][probability]["fee_rate"] =
+                    json!((fee * 1e4).round() / 1e4);
+            }
+        }
     }
-
-    let collector = Arc::new(MempoolCollector::new(
-        bitcoin_client,
-        snapshot_store,
-        fee_estimator,
-    ));
-
-    // Initialize the collector with estimates from the saved snapshots
-    collector.initialize_from_store().await?;
-
-    Ok((create_app(collector), temp_dir))
+    estimates
 }
 
-/// Create test snapshots with realistic data
-fn create_test_snapshots() -> Vec<MempoolSnapshot> {
-    let mut snapshots = vec![];
-    let base_time = Utc::now();
+struct Server {
+    app: axum::Router,
+    target: Option<f64>,
+    _data: TempDir,
+}
 
-    // Create snapshots with varying fee distributions
-    for i in 0..5 {
-        let mut bucketed_weights = BTreeMap::new();
-
-        // Add weights to different fee buckets
-        // Bucket index is ln(fee_rate) * 100
-        bucketed_weights.insert(100, 1000 * (i + 1)); // ~2.7 sat/vB
-        bucketed_weights.insert(200, 2000 * (i + 1)); // ~7.4 sat/vB
-        bucketed_weights.insert(300, 3000 * (i + 1)); // ~20 sat/vB
-        bucketed_weights.insert(400, 1500 * (i + 1)); // ~55 sat/vB
-        bucketed_weights.insert(500, 500 * (i + 1)); // ~148 sat/vB
-
-        let snapshot = MempoolSnapshot::new(
-            911275 + i as u32,
-            base_time - chrono::Duration::minutes(i as i64 * 10),
-            bucketed_weights,
-        );
-        snapshots.push(snapshot);
+impl Server {
+    /// A server that finds a recorded history on disk, ending `seconds_ago`.
+    async fn new(id: &str, floor: f64, seconds_ago: i64) -> anyhow::Result<Self> {
+        let data = TempDir::new()?;
+        let store = SnapshotStore::new(data.path())?;
+        let scenario = scenarios::all().into_iter().find(|s| s.id == id).unwrap();
+        let end = Utc::now().timestamp_millis() / 1000 * 1000 - seconds_ago * 1000;
+        let shift = end - scenario.snapshots.last().unwrap().time_ms;
+        for snapshot in &scenario.snapshots {
+            let mut snapshot = snapshot.clone();
+            snapshot.time_ms += shift;
+            store.save_snapshot(&snapshot.to_mempool_snapshot())?;
+        }
+        if seconds_ago > 0 {
+            store.save_snapshot(&MempoolSnapshot::empty(900_000, Utc::now()))?;
+        }
+        let collector = Arc::new(MempoolCollector::new(
+            BitcoinClient::Mock(MockBitcoinClient::new()),
+            store,
+            FeeEstimator::new().with_min_fee_rate(floor)?,
+        ));
+        collector.initialize_from_store().await?;
+        Ok(Self {
+            app: create_app(collector),
+            target: scenario.target,
+            _data: data,
+        })
     }
 
-    snapshots
+    async fn get(&self, path: &str) -> anyhow::Result<(StatusCode, Value)> {
+        let request = axum::http::Request::builder()
+            .uri(path)
+            .body(axum::body::Body::empty())?;
+        let response = self.app.clone().oneshot(request).await?;
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), 100_000).await?;
+        Ok((status, serde_json::from_slice(&body).unwrap_or_default()))
+    }
 }
 
 #[tokio::test]
-async fn test_health_endpoint() -> anyhow::Result<()> {
-    let (app, _temp_dir) = create_test_app().await?;
-
-    let response = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/health")
-                .body(axum::body::Body::empty())?,
-        )
-        .await?;
-
-    assert_eq!(response.status(), StatusCode::OK);
-
-    let body = axum::body::to_bytes(response.into_body(), 1024).await?;
-    let body_str = String::from_utf8(body.to_vec())?;
-    assert_eq!(body_str, "OK");
-
+async fn fees_are_the_recorded_answers() -> anyhow::Result<()> {
+    for (id, floor, name) in [("congested-0", 1.0, "1.0"), ("subsat-0", 0.1, "0.1")] {
+        let expected = recorded(name, id);
+        assert_eq!(expected.as_object().unwrap().len(), 11);
+        let (status, body) = Server::new(id, floor, 0).await?.get("/fees").await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["estimates"], expected, "{id}");
+        assert!(body["mempool_update_time"].is_string());
+    }
     Ok(())
 }
 
 #[tokio::test]
-async fn test_fees_endpoint() -> anyhow::Result<()> {
-    let (app, _temp_dir) = create_test_app().await?;
+async fn fees_for_a_target_are_the_recorded_answers() -> anyhow::Result<()> {
+    let server = Server::new("congested-3", 1.0, 0).await?;
+    let target = server.target.unwrap();
+    let (status, body) = server.get(&format!("/fees/target/{target}")).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["estimates"], recorded("1.0", "congested-3"));
 
-    let response = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/fees")
-                .body(axum::body::Body::empty())?,
-        )
-        .await?;
-
-    // Should return OK with fee estimates
-    assert_eq!(response.status(), StatusCode::OK);
-
-    let body = axum::body::to_bytes(response.into_body(), 10240).await?;
-    let fee_response: serde_json::Value = serde_json::from_slice(&body)?;
-
-    // Verify response structure
-    assert!(fee_response["mempool_update_time"].is_string());
-    assert!(fee_response["estimates"].is_object());
-
-    let estimates = fee_response["estimates"].as_object().unwrap();
-
-    // Check that we have expected block targets
-    for target in ["3", "6", "12", "24"] {
-        assert!(estimates.contains_key(target));
-
-        let block_target = &estimates[target];
-        assert!(block_target["probabilities"].is_object());
-
-        let probabilities = block_target["probabilities"].as_object().unwrap();
-
-        // Check standard probability exists
-        assert!(probabilities.contains_key("0.50"));
-        assert!(probabilities["0.50"]["fee_rate"].as_f64().unwrap() > 0.0);
+    for refused in ["144.5", "145", "400", "2.9", "0", "-1", "NaN", "inf"] {
+        let (status, body) = server.get(&format!("/fees/target/{refused}")).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        let message = body["message"].as_str().unwrap();
+        assert!(message.contains("between 3 and 144"), "{message}");
     }
-
     Ok(())
 }
 
 #[tokio::test]
-async fn test_fees_target_endpoint() -> anyhow::Result<()> {
-    let (app, _temp_dir) = create_test_app().await?;
-
-    let response = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/fees/target/6")
-                .body(axum::body::Body::empty())?,
-        )
+async fn historical_fees_are_the_recorded_answers() -> anyhow::Result<()> {
+    let hours = 5 * 3600;
+    let server = Server::new("congested-0", 1.0, hours).await?;
+    let time = Utc::now().timestamp() - hours;
+    let (status, body) = server
+        .get(&format!("/historical_fee?timestamp={time}"))
         .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["estimates"], recorded("1.0", "congested-0"));
+    Ok(())
+}
 
-    assert_eq!(response.status(), StatusCode::OK);
-
-    let body = axum::body::to_bytes(response.into_body(), 10240).await?;
-    let fee_response: serde_json::Value = serde_json::from_slice(&body)?;
-
-    // Should only have the requested target
-    let estimates = fee_response["estimates"].as_object().unwrap();
-    assert_eq!(estimates.len(), 1);
-    assert!(estimates.contains_key("6"));
-
-    let block_target = &estimates["6"];
-    let probabilities = block_target["probabilities"].as_object().unwrap();
-
-    // Check all probabilities are present
-    for prob in ["0.05", "0.20", "0.50", "0.80", "0.95"] {
-        assert!(probabilities.contains_key(prob));
-        assert!(probabilities[prob]["fee_rate"].as_f64().unwrap() >= 1.0);
+#[tokio::test]
+async fn no_fee_is_quoted_from_a_single_snapshot() -> anyhow::Result<()> {
+    let server = Server::new("single-0", 1.0, 0).await?;
+    for path in ["/fees", "/fees/target/6"] {
+        let (status, body) = server.get(path).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["estimates"], json!({}));
     }
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_invalid_target() -> anyhow::Result<()> {
-    let (app, _temp_dir) = create_test_app().await?;
-
-    let response = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/fees/target/1001") // Over 1000 limit
-                .body(axum::body::Body::empty())?,
-        )
-        .await?;
-
-    // Should return 400 for invalid target
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_historical_endpoint() -> anyhow::Result<()> {
-    let (app, _temp_dir) = create_test_app().await?;
-
-    // Test with a timestamp that falls within our test data range (20 minutes ago)
-    let timestamp = (Utc::now() - chrono::Duration::minutes(20)).timestamp();
-    let response = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri(format!("/historical_fee?timestamp={}", timestamp))
-                .body(axum::body::Body::empty())?,
-        )
-        .await?;
-
-    assert_eq!(response.status(), StatusCode::OK);
-
-    let body = axum::body::to_bytes(response.into_body(), 10240).await?;
-    let fee_response: serde_json::Value = serde_json::from_slice(&body)?;
-
-    // Verify response structure
-    assert!(fee_response["mempool_update_time"].is_string());
-    assert!(fee_response["estimates"].is_object());
-
     Ok(())
 }
 
 #[tokio::test]
 async fn test_historical_missing_timestamp() -> anyhow::Result<()> {
-    let (app, _temp_dir) = create_test_app().await?;
-
-    let response = app
-        .oneshot(
-            axum::http::Request::builder()
-                .uri("/historical_fee")
-                .body(axum::body::Body::empty())?,
-        )
-        .await?;
-
-    // Should return 400 for missing timestamp
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_concurrent_requests() -> anyhow::Result<()> {
-    let (app, _temp_dir) = create_test_app().await?;
-
-    // Send multiple concurrent requests
-    let mut handles = vec![];
-
-    for _ in 0..5 {
-        let app_clone = app.clone();
-        let handle = tokio::spawn(async move {
-            let response = app_clone
-                .oneshot(
-                    axum::http::Request::builder()
-                        .uri("/fees")
-                        .body(axum::body::Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-
-            response.status()
-        });
-        handles.push(handle);
-    }
-
-    // All requests should succeed
-    for handle in handles {
-        let status = handle.await?;
-        assert_eq!(status, StatusCode::OK);
-    }
-
+    let server = Server::new("busy-0", 1.0, 0).await?;
+    let (status, _) = server.get("/historical_fee").await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     Ok(())
 }

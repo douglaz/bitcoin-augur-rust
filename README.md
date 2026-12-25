@@ -17,7 +17,7 @@ A high-performance Rust implementation of Bitcoin Augur - a statistical fee esti
 - **💾 Persistent Storage**: Automatic snapshot management with configurable retention
 - **🌐 RESTful API**: Full HTTP API compatibility with the Kotlin implementation
 - **📦 Static Binary**: Musl-based compilation for easy deployment anywhere
-- **🧪 Comprehensive Testing**: Unit tests, integration tests, and parity tests with reference implementation
+- **🧪 Checked against Block's Augur 0.3.3**: Every quote equals the [recorded answers](bitcoin-augur/tests/reference/README.md) of the published jar
 - **🔧 Flexible Configuration**: YAML config files, environment variables, and CLI arguments
 
 ## 📁 Project Structure
@@ -245,7 +245,13 @@ bitcoin-augur-server \
   --rpc-url http://localhost:8332 \
   --data-dir ./mempool_data \
   --interval-secs 30
+
+# Count and quote fee rates below 1 sat/vB, as Bitcoin Core 29.1 and later relay them
+bitcoin-augur-server --min-fee-rate 0.1
 ```
+
+A new server quotes no fees (`"estimates": {}`) until it has seen the same block height twice, normally after one
+collection interval.
 
 #### Environment Variables
 
@@ -320,6 +326,8 @@ curl http://localhost:8080/fees
 ```
 
 #### Get Fee for Specific Target
+
+Targets from 3 to 144 blocks are supported. Others get a `400` error.
 
 ```bash
 # Get fee estimate for 6 block confirmation
@@ -477,7 +485,7 @@ The project uses GitHub Actions for continuous integration:
   - Security audit
 
 - **Coverage**: Automated test coverage reporting
-- **Regression Tests**: Parity testing against Kotlin implementation
+- **Regression Tests**: A running server is checked against recorded answers of the Kotlin implementation
 - **Release**: Automated binary releases for tags
 
 ## 📊 Performance
@@ -506,11 +514,9 @@ Results on typical hardware:
 
 This implementation maintains full API compatibility with the original Kotlin implementation:
 
-- ✅ Same fee bucket calculation (logarithmic scale)
-- ✅ Same statistical modeling approach
+- ✅ Same fees as Augur 0.3.3, or no fee where its answer cannot be right ([differences](IMPLEMENTATION_NOTES.md))
 - ✅ Same API response format
 - ✅ Same configuration options
-- ✅ Passes all parity tests
 
 ## 🔒 Security
 

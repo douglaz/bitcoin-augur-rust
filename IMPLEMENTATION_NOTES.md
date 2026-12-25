@@ -4,98 +4,59 @@ This document describes the implementation details, design decisions, and any di
 
 ## Overview
 
-Bitcoin Augur Rust is a port of the original Kotlin/Java implementation that provides Bitcoin fee estimation based on mempool analysis. The Rust implementation aims for full parity with the original while taking advantage of Rust's safety guarantees and performance characteristics.
+Bitcoin Augur Rust is a port of Block's Kotlin library that estimates Bitcoin fees from mempool history. The target is
+Augur 0.3.3: for the same snapshots and settings, every quoted fee equals Block's, except where the next section says
+that this version refuses to answer.
 
-## Test Coverage
+## Differences from Augur 0.3.3
 
-We have implemented comprehensive test coverage to ensure parity with the Kotlin implementation:
+This version gives no quote, or an error, where Block's answer cannot be right:
 
-### Unit Tests
-- **Internal Module Tests**: 33 tests covering FeeCalculator, InflowCalculator, and BucketCreator
-- **API-Level Tests**: 14 tests in kotlin_parity_tests.rs
-- **Algorithm Tests**: Various tests for core algorithm behavior
-- **Total**: 97+ unit tests
+- **Targets above 144 blocks are refused.** The 24-hour inflow is weighted `1 - (1 - target / 144)^2` against the
+  30-minute inflow. That falls again after 144 blocks and is negative after 288, where quotes explode or vanish. Block
+  allows up to 1008 blocks.
+- **NaN and infinite settings are refused.**
+- **No quote where no block is expected**, such as 1 block at 95% confidence. Block answers with the minimum there, and
+  that answer also lowers the ones for longer targets.
+- **Custom targets may come in any order.** Block's version only gives consistent answers when they are ascending.
 
-### Property-Based Tests
-- **Invariant Testing**: Using proptest to verify core properties:
-  - Monotonicity: Fee rates decrease as block targets increase
-  - Probability ordering: Higher confidence requires higher fees
-  - Bounds checking: All estimates within valid range [1, 10000]
-  - Determinism: Same input always produces same output
+Targets without any quote are missing from the result, where Block's version keeps an empty entry.
 
-### Additional Test Suites
-- **Error Handling Tests**: 10 tests for validation and error conditions
-- **Numerical Precision Tests**: 9 tests for floating-point accuracy
-- **Edge Cases Tests**: 12 tests for extreme conditions
+Behaviour that is the same and worth knowing:
 
-## Known Differences from Kotlin Implementation
+- There is no quote until two snapshots of the same block height, at least a second apart, fall within the last 30
+  minutes. This is so after a start, and after a gap in the data.
+- An empty mempool with enough history is quoted at the fee floor.
+- The fee floor is 1 sat/vB unless set (`FeeEstimator::with_min_fee_rate`, `--min-fee-rate`). Transactions below it are
+  ignored. Bitcoin Core 29.1 and later relay from 0.1 sat/vB.
+- A custom target is estimated alone, so `/fees/target/6` can be higher than the 6-block fee in `/fees`, which is never
+  above the one for 3 blocks.
 
-### 1. All Core Behaviors Now Match
-- **Status**: ✅ Complete Parity Achieved
-- The Rust implementation now matches Kotlin for all core functionality
-- All 14 Kotlin parity tests pass
-- Monotonicity and confidence level ordering maintained
+Earlier versions raised fees so that higher confidence never costs less. Up to 144 blocks that never changes a result,
+because fewer expected blocks never lower the simulated fee, so the step is gone.
 
-### 2. Expected Behaviors Documented
+## How parity is tested
 
-#### Empty Mempool Handling
-- **Behavior**: Returns `None` for all estimates when mempool is empty with no inflows
-- **Rationale**: No data available for estimation
-- **Status**: ✅ Matches Kotlin
-
-#### Uniform Fee Rate Edge Cases
-- **Single Block Case**: When uniform fee transactions fit in one block, returns minimum fee (1 sat/vB)
-- **Rationale**: Any fee rate would be sufficient for next block confirmation
-- **Multiple Blocks**: Returns estimates closer to actual fee rate
-- **Status**: ✅ Expected behavior, documented in behavior_tests.rs
-
-#### High Confidence Levels
-- **Behavior**: Higher confidence (e.g., 95%) requires equal or higher fee estimates
-- **Rationale**: Represents pessimism about block production speed
-- **Implementation**: Uses Poisson distribution to find largest k where P(X >= k) >= confidence
-
-## Test Status
-
-### ✅ All Core Tests Passing
-- 54 internal module tests
-- 14 Kotlin parity tests
-- 10 error handling tests
-- 9 numerical precision tests (with corrected expectations)
-- 12 edge case tests (with adjusted expectations)
-- 9 algorithm tests
-- 6 behavior documentation tests
-
-### Property Tests
-- Reduced to 50 iterations for performance
-- All invariants verified:
-  - Monotonicity maintained
-  - Probability ordering correct
-  - Bounds checking enforced
-  - Determinism verified
+`bitcoin-augur/tests/reference/` holds the answers of Block's published jar for 400 mempool histories at fee floors of
+1.0 and 0.1 sat/vB, and the script that records them. The library must match every one within 1e-9, and the server must
+serve them over HTTP. `bitcoin-augur/tests/limits.rs` covers what is refused or withheld.
 
 ## Implementation Details
 
-### Poisson Distribution
-The Rust implementation uses the `statrs` crate for Poisson distribution calculations. The algorithm:
-1. Uses lower tail probability (1 - CDF) to find expected blocks
-2. Ensures monotonicity: higher confidence always requires more blocks
-3. Previously had a bug (fixed) where upper tail was used instead of lower tail
+### Expected blocks
+For a target and a confidence level, the simulation mines the largest k with `P(X >= k) >= confidence`, where X follows
+a Poisson distribution with the target as its mean. Higher confidence means fewer blocks and so higher fees.
 
 ### Fee Rate Bucketing
-- Fee rates are mapped to buckets using: `bucket_index = ln(fee_rate) * 100`
-- This provides logarithmic scaling for better distribution
-- Bucket range: 0 to 10000 (BUCKET_MAX - fixed from incorrect value of 1000)
-- Maximum representable fee rate: e^100 ≈ 2.7e43 sat/vB
+- A fee rate belongs to bucket `round(ln(fee_rate) * 100)`, with ties going to the even bucket.
+- Buckets end at 1000, or 22,026 sat/vB. Higher fee rates are counted in the last bucket. Nothing above 22,027 sat/vB is
+  quoted.
+- Snapshots on disk keep the buckets below the fee floor, so the floor can be changed later.
 
 ### Weight Units
 - All weights are in Bitcoin weight units (4M per block)
 - Conversion: 1 vByte = 4 weight units
 - Block capacity: 4,000,000 weight units
-
-### Numerical Precision
-- All calculations use `f64` for floating-point operations
-- Fee rates are typically rounded to nearest satoshi
-- Poisson calculations may have small rounding differences from Kotlin
 
 ## Migration Guide from Kotlin
 
@@ -133,11 +94,10 @@ The Rust implementation offers several performance advantages:
 ## Future Improvements
 
 Areas for potential enhancement:
-1. Fix remaining test failures for 100% parity
-2. Add benchmarks comparing performance with Kotlin
-3. Implement streaming/incremental snapshot processing
-4. Add WebAssembly support for browser usage
-5. Optimize for embedded systems with `no_std` support
+1. Add benchmarks comparing performance with Kotlin
+2. Implement streaming/incremental snapshot processing
+3. Add WebAssembly support for browser usage
+4. Optimize for embedded systems with `no_std` support
 
 ## Contributing
 

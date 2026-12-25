@@ -1,9 +1,10 @@
 use bitcoin_augur::MempoolSnapshot;
-use chrono::{DateTime, Local};
-use std::fs;
+use chrono::{DateTime, Utc};
+use std::fs::{self, File};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
-use tracing::{debug, error, info};
+use tracing::{debug, info, warn};
 
 /// Persistence layer errors
 #[derive(Error, Debug)]
@@ -13,9 +14,6 @@ pub enum PersistenceError {
 
     #[error("JSON serialization error: {0}")]
     JsonError(#[from] serde_json::Error),
-
-    #[error("Invalid path: {0}")]
-    InvalidPath(String),
 
     #[error("Invalid timestamp: {0}")]
     InvalidTimestamp(i64),
@@ -42,123 +40,80 @@ impl SnapshotStore {
         Ok(Self { data_dir })
     }
 
-    /// Saves a mempool snapshot to disk
+    /// Saves a mempool snapshot to disk, as `YYYY-MM-DD/HEIGHT_UNIXTIME.json` by UTC date
     pub fn save_snapshot(&self, snapshot: &MempoolSnapshot) -> Result<(), PersistenceError> {
-        // Create directory structure: data/YYYY-MM-DD/
-        let date_str = snapshot.timestamp.format("%Y-%m-%d").to_string();
-        let date_dir = self.data_dir.join(&date_str);
+        let date_dir = self.date_dir(snapshot.timestamp);
         fs::create_dir_all(&date_dir)?;
 
-        // Create filename: blockheight_timestamp.json
-        let filename = format!(
-            "{}_{}.json",
-            snapshot.block_height,
-            snapshot.timestamp.timestamp()
-        );
-        let file_path = date_dir.join(filename);
+        let file_path = date_dir.join(format!(
+            "{height}_{timestamp}.json",
+            height = snapshot.block_height,
+            timestamp = snapshot.timestamp.timestamp()
+        ));
 
-        // Serialize and save snapshot
-        let json = serde_json::to_string_pretty(snapshot)?;
-        fs::write(&file_path, json)?;
+        // Write under another name first, so that a crash never leaves half a snapshot.
+        let temporary_path = file_path.with_extension("json.tmp");
+        let mut file = File::create(&temporary_path)?;
+        file.write_all(serde_json::to_string_pretty(snapshot)?.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&temporary_path, &file_path)?;
 
         debug!("Saved snapshot to: {path}", path = file_path.display());
 
         Ok(())
     }
 
-    /// Retrieves snapshots within a time range
+    /// Retrieves snapshots within a time range, oldest first. Files that can't be read are
+    /// logged and left out.
     pub fn get_snapshots(
         &self,
-        start: DateTime<Local>,
-        end: DateTime<Local>,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
     ) -> Result<Vec<MempoolSnapshot>, PersistenceError> {
         let mut snapshots = Vec::new();
 
-        // Iterate through date directories
-        let mut current_date = start.date_naive();
-        let end_date = end.date_naive();
-
-        while current_date <= end_date {
-            let date_str = current_date.format("%Y-%m-%d").to_string();
-            let date_dir = self.data_dir.join(&date_str);
-
-            if date_dir.exists() && date_dir.is_dir() {
-                // Read all JSON files in the directory
-                for entry in fs::read_dir(&date_dir)? {
-                    let entry = entry?;
-                    let path = entry.path();
-
-                    if path.extension().and_then(|s| s.to_str()) == Some("json") {
-                        // Parse the filename to check if it's within our time range
-                        if let Some(timestamp) = Self::extract_timestamp_from_filename(&path) {
-                            let snapshot_time = DateTime::from_timestamp(timestamp, 0)
-                                .ok_or(PersistenceError::InvalidTimestamp(timestamp))?
-                                .with_timezone(&Local);
-
-                            if snapshot_time >= start && snapshot_time <= end {
-                                // Load and parse the snapshot
-                                let content = fs::read_to_string(&path)?;
-                                let snapshot: MempoolSnapshot = serde_json::from_str(&content)?;
-                                snapshots.push(snapshot);
-                            }
+        for date in start.date_naive().iter_days() {
+            if date > end.date_naive() {
+                break;
+            }
+            let date_dir = self.data_dir.join(date.to_string());
+            if !date_dir.is_dir() {
+                continue;
+            }
+            for entry in fs::read_dir(&date_dir)? {
+                let path = entry?.path();
+                let in_range = path
+                    .extension()
+                    .is_some_and(|extension| extension == "json")
+                    && Self::extract_timestamp_from_filename(&path)
+                        .is_some_and(|t| (start.timestamp()..=end.timestamp()).contains(&t));
+                if in_range {
+                    match Self::read_snapshot(&path) {
+                        Ok(snapshot) => snapshots.push(snapshot),
+                        Err(e) => {
+                            warn!("Skipping snapshot {path}: {e}", path = path.display());
                         }
                     }
                 }
             }
-
-            // Move to next day
-            current_date = current_date
-                .succ_opt()
-                .ok_or_else(|| PersistenceError::InvalidPath("Date overflow".to_string()))?;
         }
 
-        // Sort snapshots by timestamp
         snapshots.sort_by_key(|s| s.timestamp);
 
         debug!(
-            "Retrieved {} snapshots from {} to {}",
-            snapshots.len(),
-            start.format("%Y-%m-%d %H:%M:%S"),
-            end.format("%Y-%m-%d %H:%M:%S")
+            "Retrieved {count} snapshots from {start} to {end}",
+            count = snapshots.len()
         );
 
         Ok(snapshots)
     }
 
-    /// Gets the most recent snapshot
-    #[allow(dead_code)]
-    pub fn get_latest_snapshot(&self) -> Result<Option<MempoolSnapshot>, PersistenceError> {
-        let mut latest: Option<(i64, PathBuf)> = None;
+    fn date_dir(&self, time: DateTime<Utc>) -> PathBuf {
+        self.data_dir.join(time.date_naive().to_string())
+    }
 
-        // Scan all date directories
-        for entry in fs::read_dir(&self.data_dir)? {
-            let entry = entry?;
-            let path = entry.path();
-
-            if path.is_dir() {
-                // Scan JSON files in this directory
-                for file_entry in fs::read_dir(&path)? {
-                    let file_entry = file_entry?;
-                    let file_path = file_entry.path();
-
-                    if file_path.extension().and_then(|s| s.to_str()) == Some("json") {
-                        if let Some(timestamp) = Self::extract_timestamp_from_filename(&file_path) {
-                            if latest.is_none() || timestamp > latest.as_ref().unwrap().0 {
-                                latest = Some((timestamp, file_path));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if let Some((_, path)) = latest {
-            let content = fs::read_to_string(&path)?;
-            let snapshot: MempoolSnapshot = serde_json::from_str(&content)?;
-            Ok(Some(snapshot))
-        } else {
-            Ok(None)
-        }
+    fn read_snapshot(path: &Path) -> Result<MempoolSnapshot, PersistenceError> {
+        Ok(serde_json::from_slice(&fs::read(path)?)?)
     }
 
     /// Gets snapshots from the last N hours
@@ -166,14 +121,14 @@ impl SnapshotStore {
         &self,
         hours: i64,
     ) -> Result<Vec<MempoolSnapshot>, PersistenceError> {
-        let end = Local::now();
+        let end = Utc::now();
         let start = end - chrono::Duration::hours(hours);
         self.get_snapshots(start, end)
     }
 
     /// Cleans up old snapshots older than the specified number of days
     pub fn cleanup_old_snapshots(&self, days_to_keep: i64) -> Result<usize, PersistenceError> {
-        let cutoff_date = Local::now().date_naive() - chrono::Duration::days(days_to_keep);
+        let cutoff_date = Utc::now().date_naive() - chrono::Duration::days(days_to_keep);
         let mut deleted_count = 0;
 
         for entry in fs::read_dir(&self.data_dir)? {
@@ -214,263 +169,130 @@ impl SnapshotStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bitcoin_augur::MempoolTransaction;
-    use chrono::{TimeZone, Utc};
+    use chrono::{Duration, TimeZone};
     use pretty_assertions::assert_eq;
-    use std::fs;
     use tempfile::TempDir;
 
-    fn create_test_snapshot(block_height: u32, timestamp: DateTime<Utc>) -> MempoolSnapshot {
-        let transactions = vec![
-            MempoolTransaction::new(1000, 2000),
-            MempoolTransaction::new(500, 1500),
-            MempoolTransaction::new(250, 1000),
-        ];
-        MempoolSnapshot::from_transactions(transactions, block_height, timestamp)
+    fn store() -> (SnapshotStore, TempDir) {
+        let dir = TempDir::new().unwrap();
+        (SnapshotStore::new(dir.path()).unwrap(), dir)
+    }
+
+    fn snapshot(block_height: u32, timestamp: DateTime<Utc>) -> MempoolSnapshot {
+        MempoolSnapshot::new(block_height, timestamp, [(-5, 700), (230, 400)].into())
+    }
+
+    fn heights(snapshots: Vec<MempoolSnapshot>) -> Vec<u32> {
+        snapshots.iter().map(|s| s.block_height).collect()
     }
 
     #[test]
-    fn test_snapshot_store_creation() -> Result<(), PersistenceError> {
-        let temp_dir = TempDir::new().unwrap();
-        let _store = SnapshotStore::new(temp_dir.path())?;
-
-        // Check that directory was created
-        assert!(temp_dir.path().exists());
-
-        Ok(())
-    }
-
-    #[test]
-    fn test_save_and_retrieve_snapshot() -> Result<(), PersistenceError> {
-        let temp_dir = TempDir::new().unwrap();
-        let store = SnapshotStore::new(temp_dir.path())?;
-
-        // Create a test snapshot
-        let transactions = vec![
-            MempoolTransaction::new(400, 1000),
-            MempoolTransaction::new(600, 1500),
-        ];
-
-        let snapshot = MempoolSnapshot::from_transactions(transactions, 850000, Utc::now());
-
-        // Save the snapshot
-        store.save_snapshot(&snapshot)?;
-
-        // Retrieve snapshots from the last hour
-        let retrieved = store.get_recent_snapshots(1)?;
-
-        assert_eq!(retrieved.len(), 1);
-        assert_eq!(retrieved[0].block_height, 850000);
-
-        Ok(())
-    }
-
-    #[test]
-    fn test_get_latest_snapshot() -> Result<(), PersistenceError> {
-        let temp_dir = TempDir::new().unwrap();
-        let store = SnapshotStore::new(temp_dir.path())?;
-
-        // Save multiple snapshots
-        for i in 0..3 {
-            let snapshot = MempoolSnapshot::from_transactions(
-                vec![MempoolTransaction::new(400, 1000)],
-                850000 + i,
-                Utc::now() + chrono::Duration::seconds(i as i64),
-            );
-            store.save_snapshot(&snapshot)?;
-            std::thread::sleep(std::time::Duration::from_millis(100));
+    fn snapshots_are_stored_and_read_by_utc_date() {
+        let (store, dir) = store();
+        let midnight = Utc.with_ymd_and_hms(2026, 6, 15, 0, 0, 0).unwrap();
+        // The day boundary of every timezone lies within these two days.
+        for hour in (-24..24).rev() {
+            let time = midnight + Duration::hours(hour);
+            store
+                .save_snapshot(&snapshot((100 + hour) as u32, time))
+                .unwrap();
         }
-
-        // Get the latest
-        let latest = store.get_latest_snapshot()?.unwrap();
-        assert_eq!(latest.block_height, 850002);
-
-        Ok(())
+        assert!(dir.path().join("2026-06-14/99_1781478000.json").is_file());
+        for hour in -24..23 {
+            let start = midnight + Duration::hours(hour);
+            let read = store
+                .get_snapshots(start, start + Duration::hours(1))
+                .unwrap();
+            let first = (100 + hour) as u32;
+            assert_eq!(heights(read), [first, first + 1]);
+        }
     }
 
     #[test]
-    fn test_cleanup_old_snapshots() -> Result<(), PersistenceError> {
-        let temp_dir = TempDir::new().unwrap();
-        let store = SnapshotStore::new(temp_dir.path())?;
+    fn unreadable_files_are_skipped() {
+        let (store, dir) = store();
+        let time = Utc.with_ymd_and_hms(2026, 6, 15, 12, 0, 0).unwrap();
+        store.save_snapshot(&snapshot(100, time)).unwrap();
+        let day = dir.path().join("2026-06-15");
+        let whole = fs::read(day.join(format!("100_{}.json", time.timestamp()))).unwrap();
+        let name = |height: u32| day.join(format!("{height}_{}.json", time.timestamp()));
+        fs::write(name(101), &whole[..whole.len() / 2]).unwrap();
+        fs::write(name(102), "").unwrap();
+        fs::write(name(103), b"\xff\xfe").unwrap();
+        fs::create_dir(name(104)).unwrap();
+        fs::write(day.join(format!("105_{}.json", i64::MAX)), &whole).unwrap();
+        fs::write(day.join("notes.json"), "{}").unwrap();
+        fs::write(name(106).with_extension("json.tmp"), &whole).unwrap();
+        let read = store.get_snapshots(time - Duration::days(1), time).unwrap();
+        assert_eq!(heights(read), [100]);
+    }
 
-        // Create an old snapshot (3 days ago)
-        let old_time = Utc::now() - chrono::Duration::days(3);
-        let old_snapshot =
-            MempoolSnapshot::new(850000, old_time, std::collections::BTreeMap::new());
-
-        // Save it with manual path to ensure old date
-        let date_str = old_time.format("%Y-%m-%d").to_string();
-        let date_dir = temp_dir.path().join(&date_str);
-        fs::create_dir_all(&date_dir)?;
-
-        let filename = format!("{}_{}.json", 850000, old_time.timestamp());
-        let file_path = date_dir.join(filename);
-        let json = serde_json::to_string_pretty(&old_snapshot)?;
-        fs::write(&file_path, json)?;
-
-        // Also create a recent snapshot
-        let recent_snapshot = MempoolSnapshot::from_transactions(
-            vec![MempoolTransaction::new(400, 1000)],
-            850001,
-            Utc::now(),
+    #[test]
+    fn saving_never_changes_a_file_in_place() {
+        let (store, dir) = store();
+        let time = Utc.with_ymd_and_hms(2026, 6, 15, 12, 0, 0).unwrap();
+        store.save_snapshot(&snapshot(100, time)).unwrap();
+        let day = dir.path().join("2026-06-15");
+        let (path, link) = (
+            day.join(format!("100_{}.json", time.timestamp())),
+            day.join("link"),
         );
-        store.save_snapshot(&recent_snapshot)?;
-
-        // Clean up snapshots older than 2 days
-        let deleted = store.cleanup_old_snapshots(2)?;
-        assert_eq!(deleted, 1);
-
-        // Verify recent snapshot still exists
-        let remaining = store.get_recent_snapshots(1)?;
-        assert_eq!(remaining.len(), 1);
-        assert_eq!(remaining[0].block_height, 850001);
-
-        Ok(())
+        fs::hard_link(&path, &link).unwrap();
+        let before = fs::read(&link).unwrap();
+        store
+            .save_snapshot(&MempoolSnapshot::empty(100, time))
+            .unwrap();
+        assert_eq!(fs::read(&link).unwrap(), before);
+        assert!(fs::read(&path).unwrap() != before);
+        assert_eq!(fs::read_dir(&day).unwrap().count(), 2);
     }
 
     #[test]
-    fn test_directory_structure() -> Result<(), PersistenceError> {
-        let temp_dir = TempDir::new().unwrap();
-        let store = SnapshotStore::new(temp_dir.path())?;
-
-        let timestamp = Utc.with_ymd_and_hms(2024, 6, 15, 14, 30, 0).unwrap();
-        let snapshot = create_test_snapshot(850000, timestamp);
-
-        store.save_snapshot(&snapshot)?;
-
-        // Check that the correct directory structure was created
-        let expected_dir = temp_dir.path().join("2024-06-15");
-        assert!(expected_dir.exists());
-        assert!(expected_dir.is_dir());
-
-        // Check that the file exists with correct naming
-        let expected_file = expected_dir.join(format!("850000_{}.json", timestamp.timestamp()));
-        assert!(expected_file.exists());
-
-        Ok(())
-    }
-
-    #[test]
-    fn test_get_snapshots_time_range() -> Result<(), PersistenceError> {
-        let temp_dir = TempDir::new().unwrap();
-        let store = SnapshotStore::new(temp_dir.path())?;
-
-        // Create snapshots at different times
-        let base_time = Utc::now();
-        for i in 0..5 {
-            let timestamp = base_time - chrono::Duration::hours(i * 2);
-            let snapshot = create_test_snapshot(850000 + i as u32, timestamp);
-            store.save_snapshot(&snapshot)?;
-        }
-
-        // Query a specific time range (last 6 hours)
-        let start = Local::now() - chrono::Duration::hours(6);
-        let end = Local::now();
-        let snapshots = store.get_snapshots(start, end)?;
-
-        // Should get 3 snapshots (0, 2, 4 hours ago)
-        assert_eq!(snapshots.len(), 3);
-
-        // Verify they're sorted by timestamp
-        for i in 0..snapshots.len() - 1 {
-            assert!(snapshots[i].timestamp <= snapshots[i + 1].timestamp);
-        }
-
-        Ok(())
-    }
-
-    #[test]
-    fn test_extract_timestamp_from_filename() {
-        use std::path::Path;
-
-        let path = Path::new("/data/2024-06-15/850000_1718458200.json");
-        let timestamp = SnapshotStore::extract_timestamp_from_filename(path);
-        assert_eq!(timestamp, Some(1718458200));
-
-        let path = Path::new("/data/850000.json");
-        let timestamp = SnapshotStore::extract_timestamp_from_filename(path);
-        assert_eq!(timestamp, None);
-
-        let path = Path::new("/data/invalid_filename.json");
-        let timestamp = SnapshotStore::extract_timestamp_from_filename(path);
-        assert_eq!(timestamp, None);
-    }
-
-    #[test]
-    fn test_persistence_error_handling() -> Result<(), PersistenceError> {
-        // Test invalid path
-        let result = SnapshotStore::new("/nonexistent/readonly/path");
-        assert!(result.is_err());
-
-        Ok(())
-    }
-
-    #[test]
-    fn test_corrupted_json_handling() -> Result<(), PersistenceError> {
-        let temp_dir = TempDir::new().unwrap();
-        let store = SnapshotStore::new(temp_dir.path())?;
-
-        // Create a valid snapshot first
-        let snapshot = create_test_snapshot(850000, Utc::now());
-        store.save_snapshot(&snapshot)?;
-
-        // Manually create a corrupted JSON file
-        let date_str = Utc::now().format("%Y-%m-%d").to_string();
-        let date_dir = temp_dir.path().join(&date_str);
-        let corrupted_file = date_dir.join("850001_1234567890.json");
-        fs::write(&corrupted_file, "{ invalid json }")?;
-
-        // Try to retrieve snapshots - should skip the corrupted one
-        let result = store.get_recent_snapshots(1);
-
-        // Should succeed but only return the valid snapshot
-        assert!(result.is_ok());
-        let snapshots = result?;
-        assert_eq!(snapshots.len(), 1);
-        assert_eq!(snapshots[0].block_height, 850000);
-
-        Ok(())
-    }
-
-    #[test]
-    fn test_empty_directory_handling() -> Result<(), PersistenceError> {
-        let temp_dir = TempDir::new().unwrap();
-        let store = SnapshotStore::new(temp_dir.path())?;
-
-        // Query empty store
-        let snapshots = store.get_recent_snapshots(24)?;
-        assert_eq!(snapshots.len(), 0);
-
-        let latest = store.get_latest_snapshot()?;
-        assert!(latest.is_none());
-
-        Ok(())
-    }
-
-    #[test]
-    fn test_large_snapshot_handling() -> Result<(), PersistenceError> {
-        let temp_dir = TempDir::new().unwrap();
-        let store = SnapshotStore::new(temp_dir.path())?;
-
-        // Create a large snapshot with many transactions
-        let mut transactions = Vec::new();
-        for i in 0..10000 {
-            transactions.push(MempoolTransaction::new(400 + (i % 1000), 1000 + (i % 5000)));
-        }
-
-        let large_snapshot = MempoolSnapshot::from_transactions(transactions, 850000, Utc::now());
-
-        // Save and retrieve
-        store.save_snapshot(&large_snapshot)?;
-        let retrieved = store.get_recent_snapshots(1)?;
-
-        assert_eq!(retrieved.len(), 1);
-        assert_eq!(retrieved[0].block_height, 850000);
+    fn files_of_earlier_versions_still_load() {
+        let (store, dir) = store();
+        let day = dir.path().join("2026-04-17");
+        fs::create_dir(&day).unwrap();
+        // Earlier versions had buckets up to 10,000.
+        let old = r#"{
+  "block_height": 850000,
+  "timestamp": "2026-04-17T12:00:00.123456789Z",
+  "bucketed_weights": {
+    "-230": 2000,
+    "0": 4000,
+    "1612": 400
+  }
+}"#;
+        fs::write(day.join("850000_1776427200.json"), old).unwrap();
+        let time = Utc.with_ymd_and_hms(2026, 4, 17, 12, 0, 0).unwrap();
+        let read = store.get_snapshots(time, time).unwrap();
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].timestamp.timestamp_subsec_nanos(), 123_456_789);
         assert_eq!(
-            retrieved[0].bucketed_weights.len(),
-            large_snapshot.bucketed_weights.len()
+            read[0].bucketed_weights,
+            [(-230, 2000), (0, 4000), (1612, 400)].into()
         );
+    }
 
-        Ok(())
+    #[test]
+    fn cleanup_removes_only_old_dates() {
+        let (store, dir) = store();
+        let now = Utc::now();
+        for days in [0, 1, 4, 40] {
+            store
+                .save_snapshot(&snapshot(100, now - Duration::days(days)))
+                .unwrap();
+        }
+        fs::create_dir(dir.path().join("not-a-date")).unwrap();
+        assert_eq!(store.cleanup_old_snapshots(2).unwrap(), 2);
+        assert_eq!(store.get_recent_snapshots(24 * 50).unwrap().len(), 2);
+        assert!(dir.path().join("not-a-date").exists());
+    }
+
+    #[test]
+    fn a_data_directory_that_cannot_be_made_is_an_error() {
+        let (_, dir) = store();
+        let file = dir.path().join("file");
+        fs::write(&file, "").unwrap();
+        assert!(SnapshotStore::new(file.join("data")).is_err());
     }
 }
