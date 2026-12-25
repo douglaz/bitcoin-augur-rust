@@ -289,15 +289,15 @@ mod tests {
     fn cleanup_removes_only_old_dates() {
         let (store, dir) = store();
         let now = Timestamp::now();
-        for days in [0, 1, 4, 40] {
+        for days in [0, 2, 3, 4, 40] {
             store
-                .save_snapshot(&snapshot(100, now - DAY * days))
+                .save_snapshot(&snapshot(days as u32, now - DAY * days))
                 .unwrap();
         }
         fs::create_dir(dir.path().join("not-a-date")).unwrap();
-        assert_eq!(store.cleanup_old_snapshots(2).unwrap(), 2);
+        assert_eq!(store.cleanup_old_snapshots(2).unwrap(), 3);
         let left = store.get_snapshots(now - DAY * 50, now).unwrap();
-        assert_eq!(left.len(), 2);
+        assert_eq!(heights(left), [2, 0]);
         assert_eq!(store.cleanup_old_snapshots(i64::MAX).unwrap(), 0);
         assert!(dir.path().join("not-a-date").exists());
     }

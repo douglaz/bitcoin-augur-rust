@@ -16,6 +16,17 @@ use crate::cli::Cli;
 /// Configuration files that are read, if they exist, when none is named. The last one wins.
 const DEFAULT_FILES: [&str; 3] = ["augur.toml", "augur.yaml", "augur.json"];
 
+/// Settings that are text. In a file they must not look like anything else, see [`Sources::file`].
+const TEXTS: [&str; 7] = [
+    "server.host",
+    "bitcoin_rpc.url",
+    "bitcoin_rpc.username",
+    "bitcoin_rpc.password",
+    "bitcoin_rpc.cookie_file",
+    "persistence.data_directory",
+    "log.filter",
+];
+
 /// Application configuration
 #[derive(Debug, Clone)]
 pub struct AppConfig {
@@ -151,12 +162,18 @@ impl Sources<'_> {
         Ok(variable(self.env, &name)?.or(variable(self.env, second_name)?))
     }
 
-    /// An empty value counts as not set.
+    /// An empty value counts as not set. A text that the file format reads as a number is refused:
+    /// what was written is lost by then, so the password `1e5` would become `100000`.
     fn file(&self, key: &str) -> Result<Option<String>> {
         match self.file.get::<Value>(key) {
             Err(ConfigError::NotFound(_)) => Ok(None),
             Ok(value) if value.kind == ValueKind::Nil => Ok(None),
             Ok(value) => {
+                ensure!(
+                    !TEXTS.contains(&key) || matches!(value.kind, ValueKind::String(_)),
+                    "{key} in the configuration file must be a text. Put it in quotes, because \
+                     without them it is read as something else, such as a number"
+                );
                 let text = value.into_string().map_err(|_| {
                     anyhow!("{key} in the configuration file must be a single value")
                 })?;
@@ -171,12 +188,19 @@ impl Sources<'_> {
             Some(value) => Some(value),
             None => self.env(key)?.or(self.file(key)?),
         };
-        match value {
-            Some(value) => value
-                .parse()
-                .map_err(|e| anyhow!("Invalid value {value:?} for {key}: {e}")),
-            None => Ok(default),
-        }
+        let Some(value) = value else {
+            return Ok(default);
+        };
+        value.parse().map_err(|e| {
+            if key == "server.port" && value.contains("://") {
+                return anyhow!(
+                    "AUGUR_SERVER_PORT is {value:?}. Kubernetes sets that for a service called \
+                     augur-server. Set enableServiceLinks: false for the pod, use --port, or \
+                     rename the service"
+                );
+            }
+            anyhow!("Invalid value {value:?} for {key}: {e}")
+        })
     }
 
     fn timeout(&self, key: &str, default_secs: u64) -> Result<Duration> {
@@ -482,6 +506,41 @@ mod tests {
         let cli = Cli::parse_from(["server"]);
         let env = |name: &str| (name == "AUGUR_CONFIG").then(|| "/missing.yaml".into());
         assert!(missing(&cli, &env).contains("missing.yaml\" not found"));
+    }
+
+    #[test]
+    fn text_that_yaml_reads_as_a_number_must_be_quoted() {
+        for password in [
+            "1e5",
+            "0123",
+            "0x1F",
+            "12345678901234567890",
+            "1.10",
+            "true",
+        ] {
+            for key in ["username", "password"] {
+                let error = error(&[], &[], &format!("bitcoin_rpc: {{{key}: {password}}}"));
+                assert!(error.contains("in quotes"), "{error}");
+                assert!(error.contains(&format!("bitcoin_rpc.{key}")), "{error}");
+                assert!(!error.contains(password), "{error}");
+            }
+            let quoted = format!("bitcoin_rpc: {{username: u, password: '{password}'}}");
+            let expected = RpcAuth::Password {
+                username: "u".into(),
+                password: password.into(),
+            };
+            let config = load(&[], &[], &quoted).unwrap();
+            assert!(config.bitcoin_rpc.auth == expected, "{password}");
+        }
+    }
+
+    #[test]
+    fn a_port_set_by_kubernetes_is_explained() {
+        let env = [("AUGUR_SERVER_PORT", "tcp://10.96.0.12:8080")];
+        let error = error(&[], &env, "");
+        assert!(error.contains("Kubernetes"), "{error}");
+        assert!(error.contains("enableServiceLinks: false"), "{error}");
+        assert_eq!(load(&["--port=81"], &env, "").unwrap().port, 81);
     }
 
     #[test]
