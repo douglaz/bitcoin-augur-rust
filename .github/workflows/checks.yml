@@ -7,6 +7,8 @@ on:
   schedule:
     # New advisories appear without a change here
     - cron: '0 6 * * 1'
+  # A release runs them too
+  workflow_call:
 
 permissions:
   contents: read
