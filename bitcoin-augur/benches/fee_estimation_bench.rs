@@ -2,24 +2,7 @@ use bitcoin_augur::{FeeEstimator, MempoolSnapshot, MempoolTransaction};
 use chrono::{Duration, Utc};
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 
-/// Generate a mempool snapshot with the specified number of transactions
-fn generate_mempool_snapshot(num_transactions: usize) -> MempoolSnapshot {
-    let mut transactions = Vec::with_capacity(num_transactions);
-    let timestamp = Utc::now();
-
-    for i in 0..num_transactions {
-        // Create a diverse range of fee rates (1-100 sat/vB)
-        let fee_rate = (i as f64 % 100.0) + 1.0;
-        let weight = (1000 + (i % 4000)) as u64; // Vary weight between 1000 and 5000
-        let fee = (fee_rate * weight as f64 / 4.0) as u64;
-
-        transactions.push(MempoolTransaction::new(weight, fee));
-    }
-
-    MempoolSnapshot::from_transactions(transactions, 800000, timestamp)
-}
-
-/// Generate multiple snapshots over time
+/// Generate multiple snapshots over time, two for each block so that there is inflow to simulate
 fn generate_snapshot_history(
     num_snapshots: usize,
     txs_per_snapshot: usize,
@@ -28,8 +11,8 @@ fn generate_snapshot_history(
     let mut base_time = Utc::now() - Duration::hours(24);
     let mut height = 800000;
 
-    for _ in 0..num_snapshots {
-        let transactions: Vec<MempoolTransaction> = (0..txs_per_snapshot)
+    for i in 0..num_snapshots {
+        let transactions: Vec<MempoolTransaction> = (0..txs_per_snapshot * (1 + i % 2))
             .map(|i| {
                 let fee_rate = (i as f64 % 100.0) + 1.0;
                 let weight = (1000 + (i % 4000)) as u64;
@@ -42,7 +25,7 @@ fn generate_snapshot_history(
         snapshots.push(snapshot);
 
         base_time += Duration::minutes(10);
-        height += 1;
+        height += i as u32 % 2;
     }
 
     snapshots
@@ -53,10 +36,10 @@ fn benchmark_fee_estimation(c: &mut Criterion) {
 
     // Test with different mempool sizes
     for size in [1000, 10000, 50000, 100000].iter() {
-        let snapshots = vec![generate_mempool_snapshot(*size)];
+        let snapshots = generate_snapshot_history(2, *size);
         let estimator = FeeEstimator::new();
 
-        group.bench_with_input(BenchmarkId::new("single_snapshot", size), size, |b, _| {
+        group.bench_with_input(BenchmarkId::new("transactions", size), size, |b, _| {
             b.iter(|| estimator.calculate_estimates(&snapshots, None));
         });
     }

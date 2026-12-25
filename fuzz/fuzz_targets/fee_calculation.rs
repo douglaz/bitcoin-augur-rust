@@ -2,7 +2,7 @@
 
 use libfuzzer_sys::fuzz_target;
 use bitcoin_augur::{FeeEstimator, MempoolTransaction, MempoolSnapshot};
-use chrono::Utc;
+use chrono::{Duration, Utc};
 
 fuzz_target!(|data: &[u8]| {
     // Ensure we have enough data to create meaningful inputs
@@ -37,16 +37,18 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
     
-    // Create snapshot with fuzzed transactions
+    // Create snapshot with fuzzed transactions. They all arrived in the last ten minutes.
+    let now = Utc::now();
+    let empty = MempoolSnapshot::empty(850000, now - Duration::minutes(10));
     let snapshot = MempoolSnapshot::from_transactions(
         transactions,
         850000,
-        Utc::now(),
+        now,
     );
     
     // Test fee estimation with various confidence levels
     let fee_estimator = FeeEstimator::new();
-    let snapshots = vec![snapshot];
+    let snapshots = vec![empty, snapshot];
     
     // This should not panic regardless of input
     let _ = fee_estimator.calculate_estimates(&snapshots, None);
