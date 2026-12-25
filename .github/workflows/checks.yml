@@ -15,7 +15,7 @@ concurrency:
   group: checks-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Every command also runs in the dev shell: `nix develop`. The smaller shells hold a part of its tools.
+# Every command also runs in the dev shell, `nix develop`. The smaller shells hold a part of its tools. The image test needs docker too.
 jobs:
   code:
     name: Format, lints and tests
@@ -78,7 +78,7 @@ jobs:
         run: nix develop .#lean -c formal/check.sh
 
   binary:
-    name: Static binary
+    name: Static binary and image
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -91,3 +91,7 @@ jobs:
         run: nix build .#bitcoin-augur-server -L
       - name: Run it
         run: ./result/bin/bitcoin-augur-server --version
+      - name: Build the image
+        run: nix build .#docker -L -o result-image
+      - name: Test the image, locked down as in production
+        run: scripts/test-image.sh result-image

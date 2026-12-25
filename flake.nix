@@ -27,6 +27,8 @@
 
         checks = import nixpkgs-checks { inherit system; };
 
+        version = (pkgs.lib.importTOML ./Cargo.toml).workspace.package.version;
+
         muslCc = "${pkgs.pkgsStatic.stdenv.cc}/bin/${pkgs.pkgsStatic.stdenv.cc.targetPrefix}cc";
 
         rustWith = extensions: pkgs.rust-bin.stable.latest.minimal.override {
@@ -87,9 +89,13 @@
             };
           in rustPlatformMusl.buildRustPackage {
             pname = "bitcoin-augur";
-            version = "0.1.0";
+            inherit version;
             
-            src = ./.;
+            # Only what goes into the binary, so that nothing else changes it or builds it again
+            src = pkgs.lib.fileset.toSource {
+              root = ./.;
+              fileset = pkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./bitcoin-augur ./bitcoin-augur-server ];
+            };
             cargoLock.lockFile = ./Cargo.lock;
             
             nativeBuildInputs = with pkgs; [
@@ -141,67 +147,40 @@
           default = bitcoin-augur;
           bitcoin-augur-server = bitcoin-augur; # Alias for CI compatibility
           
-          # Docker image with static binary and debugging tools
+          # The image holds the static binary and an empty folder for its data. The server brings its own certificates.
           docker = let
-            second = 1000000000; # 1 second in nanoseconds
-          in pkgs.dockerTools.buildImage {
+            second = 1000000000; # In nanoseconds
+          in pkgs.dockerTools.buildLayeredImage {
             name = "bitcoin-augur-server";
-            tag = "latest";
-            
-            copyToRoot = pkgs.buildEnv {
-              name = "image-root";
-              paths = [ 
-                bitcoin-augur
-                pkgs.bashInteractive
-                pkgs.coreutils
-                pkgs.curl
-                pkgs.cacert
-                pkgs.bitcoind
-                pkgs.jq
-                pkgs.netcat
-                pkgs.procps
-                pkgs.htop
-                pkgs.vim
-                pkgs.less
-                pkgs.gnugrep
-                pkgs.gawk
-                pkgs.gnused
-                pkgs.findutils
-                pkgs.which
-                pkgs.net-tools
-                pkgs.iputils
-                pkgs.dnsutils
-                pkgs.gnutar
-                pkgs.file
-              ];
-              pathsToLink = [ "/bin" "/etc" "/share" ];
-            };
-            
+            tag = version;
+            extraCommands = "install -D ${bitcoin-augur}/bin/bitcoin-augur-server bin/bitcoin-augur-server";
+            fakeRootCommands = "install -d -o 65532 -g 65532 data";
+            # Nothing but the two above, not even a package that the binary happens to name
+            includeStorePaths = false;
+
             config = {
               Entrypoint = [ "/bin/bitcoin-augur-server" ];
-              Cmd = [];
-              Env = [
-                "SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
-                "SYSTEM_CERTIFICATE_PATH=${pkgs.cacert}/etc/ssl/certs"
-                "RUST_LOG=info"
-              ];
-              ExposedPorts = {
-                "8080/tcp" = {};
+              User = "65532:65532";
+              # The default data folders are relative to it, and so are the default configuration files.
+              WorkingDir = "/data";
+              Volumes."/data" = { };
+              ExposedPorts."8080/tcp" = { };
+              Healthcheck = {
+                Test = [ "CMD" "/bin/bitcoin-augur-server" "--health-check" ];
+                Interval = 30 * second;
+                Timeout = 5 * second;
+                Retries = 3;
+                # A busy node needs a while for the first answer. Meanwhile ask often, and count no failure.
+                StartPeriod = 120 * second;
+                StartInterval = 5 * second;
               };
-              WorkingDir = "/";
               Labels = {
                 "org.opencontainers.image.title" = "Bitcoin Augur Server";
-                "org.opencontainers.image.description" = "Statistical Bitcoin fee estimation service";
-                "org.opencontainers.image.vendor" = "Bitcoin Augur";
+                "org.opencontainers.image.description" = "Bitcoin fee estimates from the mempool history of a node";
+                "org.opencontainers.image.version" = version;
+                "org.opencontainers.image.licenses" = "Apache-2.0";
                 "org.opencontainers.image.source" = "https://github.com/douglaz/bitcoin-augur-rust";
                 "org.opencontainers.image.documentation" = "https://github.com/douglaz/bitcoin-augur-rust#readme";
-              };
-              Healthcheck = {
-                Test = [ "CMD" "${pkgs.curl}/bin/curl" "-f" "http://localhost:8080/health" ];
-                Interval = 30 * second; # 30 seconds
-                Timeout = 3 * second;   # 3 seconds
-                StartPeriod = 10 * second; # 10 seconds
-                Retries = 3;
               };
             };
           };
