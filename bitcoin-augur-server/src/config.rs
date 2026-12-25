@@ -5,6 +5,7 @@ use bitcoin_augur::FeeEstimator;
 use config::{Config, ConfigError, File, Value, ValueKind};
 use std::ffi::OsString;
 use std::fmt::Display;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
@@ -44,6 +45,7 @@ impl AppConfig {
         };
         sources.refuse_unknown_keys()?;
 
+        let rpc_url = sources.rpc_url()?;
         let interval_ms = sources.get("collector.interval_ms", 30_000)?;
         ensure!(
             interval_ms > 0,
@@ -62,8 +64,8 @@ impl AppConfig {
             host: sources.get("server.host", "0.0.0.0".to_string())?,
             port: sources.get("server.port", 8080)?,
             bitcoin_rpc: BitcoinRpcConfig {
-                url: sources.rpc_url()?,
-                auth: sources.rpc_auth()?,
+                auth: sources.rpc_auth(&rpc_url)?,
+                url: rpc_url.into(),
                 connect_timeout: sources.timeout("bitcoin_rpc.connect_timeout_secs", 10)?,
                 timeout: sources.timeout("bitcoin_rpc.timeout_secs", 120)?,
             },
@@ -204,7 +206,7 @@ impl Sources<'_> {
         Ok(())
     }
 
-    fn rpc_url(&self) -> Result<String> {
+    fn rpc_url(&self) -> Result<reqwest::Url> {
         let url = self.get("bitcoin_rpc.url", "http://localhost:8332".to_string())?;
         // The value stays out of the messages, because it may hold a password.
         let parsed = reqwest::Url::parse(&url).context("bitcoin_rpc.url is not a valid URL")?;
@@ -217,11 +219,11 @@ impl Sources<'_> {
             "bitcoin_rpc.url must not contain credentials, use bitcoin_rpc.username and \
              bitcoin_rpc.password"
         );
-        Ok(url)
+        Ok(parsed)
     }
 
     /// The first source with any credentials decides between a cookie file and a password.
-    fn rpc_auth(&self) -> Result<RpcAuth> {
+    fn rpc_auth(&self, url: &reqwest::Url) -> Result<RpcAuth> {
         let [username, password, cookie_file] = [
             "bitcoin_rpc.username",
             "bitcoin_rpc.password",
@@ -242,6 +244,13 @@ impl Sources<'_> {
                 return Ok(RpcAuth::CookieFile(path.into()));
             }
         }
+        // The cookie of a local node must not be sent to another machine.
+        let host = url.host_str().unwrap_or_default();
+        let address = host.trim_matches(['[', ']']).parse::<IpAddr>();
+        ensure!(
+            host == "localhost" || address.is_ok_and(|address| address.is_loopback()),
+            "bitcoin_rpc.url names another machine, so set {username} and {password}, or {cookie_file}"
+        );
         Ok(match dirs::home_dir() {
             Some(home) => RpcAuth::CookieFile(home.join(".bitcoin").join(".cookie")),
             None => RpcAuth::Password {
@@ -314,10 +323,10 @@ mod tests {
     #[test]
     fn flag_wins_over_environment_over_file_over_default() {
         let urls = [
-            "http://localhost:8332",
-            "http://f:1",
-            "http://e:1",
-            "http://c:1",
+            "http://localhost:8332/",
+            "http://localhost:1/",
+            "http://localhost:2/",
+            "http://localhost:3/",
         ];
         let filters = [
             "bitcoin_augur_server=info,bitcoin_augur=info",
@@ -403,7 +412,20 @@ mod tests {
         let default = dirs::home_dir().unwrap().join(".bitcoin/.cookie");
         assert_eq!(auth(&[], &[], ""), RpcAuth::CookieFile(default.clone()));
         let empty = "bitcoin_rpc: {username: '', password: }";
-        assert_eq!(auth(&[], &[], empty), RpcAuth::CookieFile(default));
+        assert_eq!(auth(&[], &[], empty), RpcAuth::CookieFile(default.clone()));
+        for local in ["http://127.0.0.1:8332", "http://[::1]:8332"] {
+            let auth = auth(&["--rpc-url", local], &[], "");
+            assert_eq!(auth, RpcAuth::CookieFile(default.clone()));
+        }
+        for other in [
+            "http://node:8332",
+            "http://10.0.0.2",
+            "http://localhost.example",
+        ] {
+            let flags = ["--rpc-url", other];
+            assert!(error(&flags, &[], "").contains("names another machine"));
+            assert_eq!(auth(&flags, &[], file_cookie), cookie("fc"));
+        }
 
         assert_eq!(auth(&[], &[], file), password("fu", "fp"));
         assert_eq!(auth(&[], &env, file), password("eu", "ep"));

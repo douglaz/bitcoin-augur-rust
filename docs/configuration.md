@@ -49,8 +49,9 @@ Use either a username and a password or a cookie file. The first place in the or
 which. Setting both in the same place is an error. The username and the password may come from different places, such as
 the username from the file and the password from the environment.
 
-Without any credentials the cookie file of a local node is used, `~/.bitcoin/.cookie`. The server reads a cookie file
-again for every collection, so the node may restart and the file may be missing at first.
+Without any credentials the cookie file of a local node is used, `~/.bitcoin/.cookie`. It is only sent to this machine:
+with a node elsewhere the server does not start until credentials are set. The server reads a cookie file again for every
+collection, so the node may restart and the file may be missing at first.
 
 Other users of the machine can see flags. Prefer the environment or a file for the password. Credentials in the URL are
 refused.
