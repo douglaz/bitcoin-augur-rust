@@ -9,36 +9,27 @@ use crate::{
     MempoolSnapshot,
 };
 
-/// The main entry point for calculating Bitcoin fee estimates.
-///
-/// FeeEstimator analyzes historical mempool data to predict transaction confirmation
-/// times with various confidence levels.
+/// Calculates fee estimates from snapshots of a mempool.
 ///
 /// # Example
-/// ```no_run
+/// ```
 /// use bitcoin_augur::{FeeEstimator, MempoolSnapshot, MempoolTransaction};
 /// use jiff::Timestamp;
+/// use std::time::Duration;
 ///
-/// // Initialize the estimator with default settings
-/// let fee_estimator = FeeEstimator::new();
+/// // Ten minutes in which 60 blocks' worth of transactions at 40 sat/vB arrived. Real history
+/// // has a snapshot every 30 seconds or so, for 24 hours.
+/// let start = Timestamp::now();
+/// let arrived = vec![MempoolTransaction::new(400_000, 4_000_000); 600];
+/// let snapshots = [
+///     MempoolSnapshot::empty(850_000, start),
+///     MempoolSnapshot::from_transactions(arrived, 850_000, start + Duration::from_secs(600)),
+/// ];
+/// let estimate = FeeEstimator::new().calculate_estimates(&snapshots, None)?;
 ///
-/// // Create mempool snapshots (normally from Bitcoin Core)
-/// # let transactions = vec![];
-/// let snapshot = MempoolSnapshot::from_transactions(
-///     transactions,
-///     850000,
-///     Timestamp::now(),
-/// );
-///
-/// // Calculate fee estimates using historical snapshots
-/// let historical_snapshots = vec![snapshot]; // Would normally have 24 hours of data
-/// let fee_estimate = fee_estimator.calculate_estimates(&historical_snapshots, None)
-///     .expect("Failed to calculate estimates");
-///
-/// // Get fee rate for specific target and confidence
-/// if let Some(fee_rate) = fee_estimate.get_fee_rate(6, 0.95) {
-///     println!("Recommended fee rate for 6 blocks at 95% confidence: {:.2} sat/vB", fee_rate);
-/// }
+/// // Not all of them fit in 6 blocks, so no fee rate up to 40 sat/vB is enough.
+/// assert!(estimate.get_fee_rate(6, 0.95) > Some(40.0));
+/// # Ok::<(), bitcoin_augur::AugurError>(())
 /// ```
 pub struct FeeEstimator {
     probabilities: Vec<f64>,
