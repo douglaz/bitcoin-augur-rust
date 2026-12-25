@@ -62,15 +62,31 @@ def answerLines (floor : String) (config : Config) (s : Scenario) : List String 
       ((column.getD row none).map Decimal.feeRate).getD "-"
     "\t".intercalate ([floor, s.id, toString blocks] ++ fees)
 
-/-- Every answer of a scenario file, at both fee floors. -/
-def answerFile (path : String) : IO (Array String) := do
+/-- The quotes where no level fits the 30-minute inflow, marked with `x`. Block averages "none" with the 24-hour level
+there. The Rust library gives no quote. -/
+def withheldLines (floor : String) (config : Config) (s : Scenario) : List String :=
+  let columns := columns s.blocks
+  let table := quoteTable config s.snapshots.toList columns
+  let waits := (columns.headD []).map (·.blocks.floor)
+  match state config.floor (byTime s.snapshots.toList) with
+  | none => []
+  | some state => waits.zipIdx.filterMap fun (blocks, row) =>
+    let marks := (columns.zip table).map fun (targets, quotes) =>
+      let unreachable := (targets[row]?).any fun t =>
+        comparedLevel config.floor state.waiting state.short t.blocks.floor.toNat t.expected = topBucket + 1
+      if unreachable && (quotes.getD row none).isSome then "x" else "-"
+    if marks.contains "x" then some ("\t".intercalate ([floor, s.id, toString blocks] ++ marks)) else none
+
+/-- The lines for every scenario of a file, at both fee floors. -/
+def answerFile (path : String) (lines : String → Config → Scenario → List String := answerLines) :
+    IO (Array String) := do
   let text ← IO.FS.readFile path
   -- The file starts with "S\t", so the first piece is the empty text before it.
   let pieces := (("\n" ++ text).splitOn "\nS\t").drop 1
   let tasks := pieces.map fun piece => Task.spawn fun _ => do
     let scenario ← readScenario piece
     return [("1.0", 1.0), ("0.1", 0.1)].map fun (name, rate) =>
-      answerLines name ⟨Decimal.floorBucket rate, Decimal.ceilingLevel⟩ scenario
+      lines name ⟨Decimal.floorBucket rate, Decimal.ceilingLevel⟩ scenario
   let results ← tasks.mapM fun task => IO.ofExcept task.get
   return ([0, 1].flatMap fun floor => results.flatMap (·.getD floor [])).toArray
 
@@ -109,7 +125,11 @@ def main : List String → IO UInt32
     IO.println ("\t".intercalate (["floor", "scenario", "blocks"] ++ confidences))
     (← answerFile scenarios).forM IO.println
     return 0
+  | ["withheld", scenarios] => do
+    IO.println ("\t".intercalate (["floor", "scenario", "blocks"] ++ confidences))
+    (← answerFile scenarios withheldLines).forM IO.println
+    return 0
   | ["check", scenarios, answers] => check scenarios answers
   | _ => do
-    IO.eprintln "usage: augur quote SCENARIOS | augur check SCENARIOS ANSWERS"
+    IO.eprintln "usage: augur quote SCENARIOS | augur withheld SCENARIOS | augur check SCENARIOS ANSWERS"
     return 2

@@ -21,6 +21,8 @@ SCENARIOS="$work/scenarios.tsv" cargo test --quiet --locked -p bitcoin-augur --t
 (cd "$here" && env -u CC lake build)
 wait "$scenarios"
 "$here/.lake/build/bin/augur" check "$work/scenarios.tsv" "$answers"
+"$here/.lake/build/bin/augur" withheld "$work/scenarios.tsv" | cmp - "$(dirname "$answers")/withheld.tsv"
+echo "The withheld quotes are the committed ones."
 
 # broken NAME OLD NEW: with OLD replaced by NEW in the model, the program must disagree with the recorded answers.
 broken() {

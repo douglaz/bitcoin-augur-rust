@@ -29,7 +29,8 @@ Each has a proved counterexample.
 
 - Without the final step, a longer wait can cost more. With it, a quote can be at a level that does not fit its own wait.
 - A full quote is not always a level that fits. When no level fits the 30-minute inflow but one fits the 24-hour inflow,
-  the blend counts "none" as bucket 1001 and still quotes.
+  the blend counts "none" as bucket 1001 and still quotes. The Rust library gives no quote there. `augur withheld` lists
+  these cases in the recorded histories, and the library's tests use the list.
 - Beyond 288 blocks more confidence can cost less. The counterexample is at 320 blocks.
 - More transactions in an earlier snapshot can lower a quote, because less then seems to have arrived since.
 

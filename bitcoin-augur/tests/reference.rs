@@ -9,19 +9,40 @@ use std::collections::BTreeMap;
 
 const ANSWERS: &str = include_str!("reference/answers-0.3.3.tsv");
 
+/// The quotes of Block's version that this library withholds, listed by the program in `formal/`.
+const WITHHELD: &str = include_str!("reference/withheld.tsv");
+
 type Answers<'a> = BTreeMap<(&'a str, &'a str), BTreeMap<u32, Vec<Option<f64>>>>;
 
-/// (floor, scenario) -> block target -> fee per confidence level.
+/// (floor, scenario) -> block target -> fee per confidence level, without the withheld ones.
 fn recorded() -> Answers<'static> {
+    let mut withheld = BTreeMap::new();
+    for line in WITHHELD.lines().skip(1) {
+        let (cell, marks) = line.split_at(line.match_indices('\t').nth(2).unwrap().0);
+        withheld.insert(cell, marks.split('\t').skip(1).collect::<Vec<_>>());
+    }
     let mut answers = Answers::new();
     for line in ANSWERS.lines().skip(1) {
         let fields: Vec<&str> = line.split('\t').collect();
-        let fees = fields[3..].iter().map(|fee| fee.parse().ok()).collect();
+        let marks = withheld.remove(fields[..3].join("\t").as_str());
+        let fees = fields[3..]
+            .iter()
+            .enumerate()
+            .map(|(i, fee)| {
+                let fee = fee.parse().ok();
+                if marks.as_ref().is_some_and(|marks| marks[i] == "x") {
+                    assert!(fee.is_some(), "withheld without an answer: {line}");
+                    return None;
+                }
+                fee
+            })
+            .collect();
         answers
             .entry((fields[0], fields[1]))
             .or_default()
             .insert(fields[2].parse().unwrap(), fees);
     }
+    assert!(withheld.is_empty(), "withheld but not recorded");
     answers
 }
 

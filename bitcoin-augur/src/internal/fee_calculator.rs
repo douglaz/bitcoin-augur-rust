@@ -39,7 +39,7 @@ impl FeeCalculator {
     /// there was too little history to measure it.
     ///
     /// A fee rate is `None` when the short-term inflow is unknown, when no block is expected in
-    /// time, or when even the highest bucket would not be mined.
+    /// time, or when even the highest bucket would not be mined at the short-term inflow.
     pub fn get_fee_estimates(
         &self,
         mempool: &Array1<f64>,
@@ -63,6 +63,10 @@ impl FeeCalculator {
             }
             let target = self.block_targets[i];
             let short = lowest_mined(&mempool, short_inflows, blocks, target);
+            if short == NOTHING_MINED {
+                // Block's version still averages this with the long-term bucket and quotes.
+                continue;
+            }
             let long = long_inflows.map_or(NOTHING_MINED, |inflows| {
                 lowest_mined(&mempool, inflows, blocks, target)
             });

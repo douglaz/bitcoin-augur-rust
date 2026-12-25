@@ -18,13 +18,16 @@ This version gives no quote, or an error, where Block's answer cannot be right:
 - **NaN and infinite settings are refused.**
 - **No quote where no block is expected**, such as 1 block at 95% confidence. Block answers with the minimum there, and
   that answer also lowers the ones for longer targets.
+- **No quote when no fee rate is high enough at the inflow of the last 30 minutes.** Block counts that as a bucket above the
+  highest one, averages it with the 24-hour result, and quotes.
 - **Custom targets may come in any order.** Block's version only gives consistent answers when they are ascending.
 
 One difference is a matter of rounding:
 
 - **Weight that exactly fills the expected blocks.** Block's version adds the inflow block by block, and rounding can leave
-  a tiny rest that moves the quote up. This version gives the exact answer. In 18,000 quotes from histories made of round
-  numbers, 4 differed, by up to 15%. None did in the recorded answers or in random histories.
+  a tiny rest that moves the quote up. This version adds it once, which is exact when the inflow is a whole number and can
+  still round either way when it is not. In 18,000 quotes from histories made of round numbers, 4 differed, by up to 15%,
+  and this version was right in all 4. None did in the recorded answers or in random histories.
 
 Targets without any quote are missing from the result, where Block's version keeps an empty entry.
 
