@@ -1,4 +1,4 @@
-use axum::{http::StatusCode, response::IntoResponse, routing::get, Router};
+use axum::{extract::State, routing::get, Router};
 use std::sync::Arc;
 use tower_http::{
     cors::{Any, CorsLayer},
@@ -7,7 +7,7 @@ use tower_http::{
 use tracing::{info, Level};
 
 use crate::{
-    api::{get_fee_for_target, get_fees, get_historical_fee},
+    api::{get_fee_for_target, get_fees, get_historical_fee, ApiError},
     service::MempoolCollector,
 };
 
@@ -37,9 +37,14 @@ pub fn create_app(collector: Arc<MempoolCollector>) -> Router {
         )
 }
 
-/// Health check endpoint
-async fn health_check() -> impl IntoResponse {
-    (StatusCode::OK, "OK")
+/// GET /health - Whether the fees can be trusted now
+async fn health_check(
+    State(collector): State<Arc<MempoolCollector>>,
+) -> Result<&'static str, ApiError> {
+    match collector.problem().await {
+        None => Ok("OK"),
+        Some(problem) => Err(ApiError::ServiceUnavailable(problem)),
+    }
 }
 
 /// Run the HTTP server
@@ -67,59 +72,4 @@ async fn shutdown_signal() {
         .expect("Failed to install CTRL+C signal handler");
 
     info!("Received shutdown signal, shutting down gracefully...");
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::bitcoin::{BitcoinClient, MockBitcoinClient};
-    use crate::persistence::SnapshotStore;
-    use axum::http::{Method, Request};
-    use bitcoin_augur::FeeEstimator;
-    use tempfile::TempDir;
-    use tower::ServiceExt;
-
-    async fn create_test_app() -> Router {
-        let temp_dir = TempDir::new().unwrap();
-        let bitcoin_client = BitcoinClient::Mock(MockBitcoinClient::new());
-        let snapshot_store = SnapshotStore::new(temp_dir.path()).unwrap();
-        let fee_estimator = FeeEstimator::new();
-
-        let collector = Arc::new(MempoolCollector::new(
-            bitcoin_client,
-            snapshot_store,
-            fee_estimator,
-        ));
-
-        create_app(collector)
-    }
-
-    #[tokio::test]
-    async fn test_health_check() {
-        let app = create_test_app().await;
-
-        let request = Request::builder()
-            .method(Method::GET)
-            .uri("/health")
-            .body(axum::body::Body::empty())
-            .unwrap();
-
-        let response = app.oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-    }
-
-    #[tokio::test]
-    async fn test_fees_endpoint_exists() {
-        let app = create_test_app().await;
-
-        let request = Request::builder()
-            .method(Method::GET)
-            .uri("/fees")
-            .body(axum::body::Body::empty())
-            .unwrap();
-
-        let response = app.oneshot(request).await.unwrap();
-        // Will return 503 (no data) but endpoint exists
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    }
 }

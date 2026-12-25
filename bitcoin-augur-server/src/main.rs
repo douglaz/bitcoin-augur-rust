@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use bitcoin_augur::FeeEstimator;
 use clap::Parser;
 use std::sync::Arc;
-use tracing::{error, info, warn};
+use tracing::{error, info};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
 use bitcoin_augur_server::{
@@ -62,44 +62,14 @@ async fn main() -> Result<()> {
         bitcoin_client,
         snapshot_store,
         fee_estimator,
+        config.interval,
     ));
-
-    // Initialize from stored snapshots if requested
-    if config.init_from_store {
-        info!("Initializing fee estimates from stored snapshots...");
-        match collector.initialize_from_store().await {
-            Ok(_) => info!("Successfully initialized estimates from stored snapshots"),
-            Err(e) => warn!("Failed to initialize from store: {e}"),
-        }
+    if let Err(e) = collector.load_history(config.init_from_store).await {
+        error!("Failed to load stored snapshots, starting without them: {e}");
     }
 
-    // Spawn background collection task
-    let collector_handle = collector.clone();
-    let interval_ms = config.interval.as_millis() as u64;
-    tokio::spawn(async move {
-        info!("Starting mempool collector with {interval_ms}ms interval");
-        if let Err(e) = collector_handle.start(interval_ms).await {
-            error!("Mempool collector error: {e}");
-        }
-    });
-
-    // Spawn periodic cleanup task (runs daily)
-    let collector_cleanup = collector.clone();
-    let cleanup_days = config.cleanup_days;
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(24 * 60 * 60));
-        loop {
-            interval.tick().await;
-            info!(
-                "Running snapshot cleanup (keeping last {} days)",
-                cleanup_days
-            );
-            match collector_cleanup.cleanup_old_snapshots(cleanup_days).await {
-                Ok(deleted) => info!("Cleaned up {deleted} old snapshot directories"),
-                Err(e) => error!("Cleanup failed: {e}"),
-            }
-        }
-    });
+    tokio::spawn(collector.clone().run());
+    tokio::spawn(collector.clone().run_cleanup(config.cleanup_days));
 
     // Create and run HTTP server
     let app = create_app(collector);

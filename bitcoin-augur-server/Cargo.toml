@@ -57,6 +57,9 @@ thiserror = { workspace = true }
 chrono = { workspace = true }
 
 [dev-dependencies]
+# Moving the clock in tests
+tokio = { workspace = true, features = ["test-util"] }
+
 # Mocking
 faux = "0.1"
 mockito = "1.7"

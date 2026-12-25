@@ -47,19 +47,19 @@ impl fmt::Debug for RpcAuth {
 /// Bitcoin RPC error types. Their text is for the log only: it may hold addresses and paths.
 #[derive(Error, Debug)]
 pub enum RpcError {
-    #[error("HTTP request failed: {0}")]
+    #[error("HTTP request failed")]
     HttpError(#[from] reqwest::Error),
 
-    #[error("Failed to read the cookie file {path}: {error}", path = .path.display())]
+    #[error("Failed to read the cookie file {path}", path = .path.display())]
     CookieFile {
         path: PathBuf,
-        error: std::io::Error,
+        source: std::io::Error,
     },
 
     #[error("HTTP status {0}")]
     Status(StatusCode),
 
-    #[error("JSON parsing failed: {0}")]
+    #[error("Failed to parse the answer")]
     JsonError(#[from] serde_json::Error),
 
     #[error("RPC error {code}: {message}")]
@@ -164,9 +164,9 @@ impl BitcoinRpcClient {
                     })?;
                     Ok((username.to_string(), password.to_string()))
                 })
-                .map_err(|error| RpcError::CookieFile {
+                .map_err(|source| RpcError::CookieFile {
                     path: path.clone(),
-                    error,
+                    source,
                 }),
         }
     }
@@ -383,6 +383,6 @@ mod tests {
         assert_eq!(second.to_string(), "HTTP status 503 Service Unavailable");
         std::fs::write(&path, "secret").unwrap();
         let broken = client.get_height_and_mempool().await.unwrap_err();
-        assert!(!broken.to_string().contains("secret"));
+        assert!(!format!("{:#}", anyhow::Error::from(broken)).contains("secret"));
     }
 }

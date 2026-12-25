@@ -12,6 +12,7 @@ use bitcoin_augur_server::service::MempoolCollector;
 use chrono::Utc;
 use serde_json::{json, Value};
 use std::sync::Arc;
+use std::time::Duration;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
@@ -64,8 +65,9 @@ impl Server {
             BitcoinClient::Mock(MockBitcoinClient::new()),
             store,
             FeeEstimator::new().with_min_fee_rate(floor)?,
+            Duration::from_secs(30),
         ));
-        collector.initialize_from_store().await?;
+        collector.load_history(true).await?;
         Ok(Self {
             app: create_app(collector),
             target: scenario.target,
@@ -139,9 +141,27 @@ async fn no_fee_is_quoted_from_a_single_snapshot() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn test_historical_missing_timestamp() -> anyhow::Result<()> {
+async fn historical_fees_need_a_time_with_data() -> anyhow::Result<()> {
     let server = Server::new("busy-0", 1.0, 0).await?;
-    let (status, _) = server.get("/historical_fee").await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let now = Utc::now().timestamp();
+    for (query, expected) in [
+        (String::new(), StatusCode::BAD_REQUEST),
+        (format!("?timestamp={}", i64::MAX), StatusCode::BAD_REQUEST),
+        (
+            format!("?timestamp={}", now + 3600),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            format!("?timestamp={}", now - 400 * 86400),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            format!("?timestamp={}", now - 30 * 86400),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let (status, _) = server.get(&format!("/historical_fee{query}")).await?;
+        assert_eq!(status, expected, "{query}");
+    }
     Ok(())
 }
