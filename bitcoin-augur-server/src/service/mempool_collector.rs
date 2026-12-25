@@ -1,5 +1,5 @@
 use bitcoin_augur::{FeeEstimate, FeeEstimator, MempoolSnapshot};
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Utc};
 use std::sync::Arc;
 use thiserror::Error;
 use tokio::sync::RwLock;
@@ -202,15 +202,14 @@ impl MempoolCollector {
         timestamp: i64,
     ) -> Result<FeeEstimate, CollectorError> {
         let datetime = DateTime::from_timestamp(timestamp, 0)
-            .ok_or(PersistenceError::InvalidTimestamp(timestamp))?
-            .with_timezone(&Local);
+            .ok_or(PersistenceError::InvalidTimestamp(timestamp))?;
 
         // Get snapshots from 24 hours before the target time
         let start = datetime - chrono::Duration::days(1);
         let snapshots = self.snapshot_store.get_snapshots(start, datetime)?;
 
         if snapshots.is_empty() {
-            return Ok(FeeEstimate::empty(datetime.with_timezone(&Utc)));
+            return Ok(FeeEstimate::empty(datetime));
         }
 
         let estimate = self.fee_estimator.calculate_estimates(&snapshots, None)?;
