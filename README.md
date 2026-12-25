@@ -12,19 +12,26 @@ that the quotes are the ones Block's method gives, not that the method predicts 
 
 ## Quick start
 
-You need [Nix](https://nixos.org/download/) with flakes, or Rust 1.89 and a C compiler. Without Nix, skip `nix develop`.
+Download the server for `x86_64` Linux. It is one file that needs no others:
 
 ```sh
-git clone https://github.com/douglaz/bitcoin-augur-rust.git
-cd bitcoin-augur-rust
-nix develop
-cargo build --release
+version=0.1.0
+release=https://github.com/douglaz/bitcoin-augur-rust/releases/download/v$version
+curl --fail --location --remote-name-all "$release/bitcoin-augur-server-$version-x86_64-linux" "$release/SHA256SUMS"
+sha256sum --check SHA256SUMS
+install -m 755 "bitcoin-augur-server-$version-x86_64-linux" bitcoin-augur-server
 ```
 
 Try it without a node. Test mode invents a small mempool and keeps it apart, in `mempool_data_test`:
 
 ```sh
-./target/release/bitcoin-augur-server --host 127.0.0.1 --test-mode
+./bitcoin-augur-server --host 127.0.0.1 --test-mode
+```
+
+Or do the same with the container image, which holds the same file and nothing else:
+
+```sh
+docker run --rm --name augur --publish 127.0.0.1:8080:8080 ghcr.io/douglaz/bitcoin-augur-rust:0.1.0 --test-mode
 ```
 
 In another terminal:
@@ -41,7 +48,7 @@ The first quotes come after the second collection, about 30 seconds after the st
 On the machine of the node, the server finds the login of Bitcoin Core in `~/.bitcoin/.cookie`:
 
 ```sh
-./target/release/bitcoin-augur-server --host 127.0.0.1
+./bitcoin-augur-server --host 127.0.0.1
 ```
 
 For a node elsewhere, set its address and the login:
@@ -49,21 +56,33 @@ For a node elsewhere, set its address and the login:
 ```sh
 export AUGUR_BITCOIN_RPC_USERNAME=myuser
 export AUGUR_BITCOIN_RPC_PASSWORD=mypass
-./target/release/bitcoin-augur-server --host 127.0.0.1 --rpc-url http://192.0.2.10:8332
+./bitcoin-augur-server --host 127.0.0.1 --rpc-url http://192.0.2.10:8332
 ```
 
 Bitcoin Core 29.1 and later relay from 0.1 sat/vB. Add `--min-fee-rate 0.1` to count and quote fee rates below 1 sat/vB.
 
 Without `--host` the server listens on all network interfaces. It has no login, and any website may read it.
 
-### Static binary
+[The container guide](docs/container.md) shows the same for the image, with Compose and Kubernetes.
+
+### Build it yourself
+
+With [Nix](https://nixos.org/download/) and its flakes you get the very file of the release. Compare its checksum with
+`SHA256SUMS`:
 
 ```sh
-nix build .#bitcoin-augur-server
-./result/bin/bitcoin-augur-server --version
+nix build github:douglaz/bitcoin-augur-rust/v0.1.0#bitcoin-augur-server
+sha256sum result/bin/bitcoin-augur-server
 ```
 
-This binary for Linux needs no other files. There is no ready-made container image: publishing is paused.
+Without Nix you need Rust 1.89 and a C compiler:
+
+```sh
+git clone https://github.com/douglaz/bitcoin-augur-rust.git
+cd bitcoin-augur-rust
+cargo build --release --locked
+./target/release/bitcoin-augur-server --version
+```
 
 ## The server
 
@@ -94,7 +113,7 @@ Fee rates are in sat/vB. [The API guide](docs/api.md) has the details and the er
 
 ```toml
 [dependencies]
-bitcoin-augur = { git = "https://github.com/douglaz/bitcoin-augur-rust" }
+bitcoin-augur = { git = "https://github.com/douglaz/bitcoin-augur-rust", tag = "v0.1.0" }
 jiff = "1"
 ```
 
@@ -141,6 +160,8 @@ error where Block's answer can't be right, for example:
 
 - [API](docs/api.md): requests, answers and errors
 - [Configuration](docs/configuration.md): every setting, credentials, time limits
+- [Container image](docs/container.md): with a node, Compose, health and Kubernetes
+- [Changelog](CHANGELOG.md): what is in each release, and what changes for you
 - [Implementation notes](IMPLEMENTATION_NOTES.md): the method and the differences from Block's version
 - [Proofs](formal/README.md): the fee rules in Lean, what is proved about them and what is not
 - [Development](docs/development.md): the checks, recorded answers and mutation tests
