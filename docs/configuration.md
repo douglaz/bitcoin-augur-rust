@@ -47,7 +47,8 @@ server refuses such a value and names the setting.
 ## Settings that stop the start
 
 The server does not start with a setting it can't use. The error names the setting. Examples are an unknown key in the
-file, a named file that is missing, an interval or a time limit of 0, and a negative number of days.
+file, a named file that is missing, an interval or a time limit of 0, an interval of 30 minutes or more, with which there would
+never be a quote, and a negative number of days.
 
 ## Credentials
 
