@@ -68,6 +68,13 @@ impl AppConfig {
             "The retention (--cleanup-days, persistence.cleanup_days) must not be negative, \
              was {cleanup_days}"
         );
+        let test_mode = sources.get("test_mode.enabled", false)?;
+        // A real run must not read invented snapshots as history.
+        let data_directory = if test_mode {
+            "mempool_data_test"
+        } else {
+            "mempool_data"
+        };
         // Without an effect, but a wrong value is still a mistake.
         sources.get("test_mode.use_mock_data", false)?;
 
@@ -80,13 +87,13 @@ impl AppConfig {
                 connect_timeout: sources.timeout("bitcoin_rpc.connect_timeout_secs", 10)?,
                 timeout: sources.timeout("bitcoin_rpc.timeout_secs", 120)?,
             },
-            data_directory: sources.get("persistence.data_directory", "mempool_data".into())?,
+            data_directory: sources.get("persistence.data_directory", data_directory.into())?,
             cleanup_days,
             init_from_store: sources.get("persistence.init_from_store", false)?,
             interval: Duration::from_millis(interval_ms),
             min_fee_rate: sources
                 .get("collector.min_fee_rate", FeeEstimator::DEFAULT_MIN_FEE_RATE)?,
-            test_mode: sources.get("test_mode.enabled", false)?,
+            test_mode,
             log_filter: sources.get(
                 "log.filter",
                 "bitcoin_augur_server=info,bitcoin_augur=info".to_string(),
@@ -532,6 +539,14 @@ mod tests {
             let config = load(&[], &[], &quoted).unwrap();
             assert!(config.bitcoin_rpc.auth == expected, "{password}");
         }
+    }
+
+    #[test]
+    fn test_mode_keeps_its_data_apart() {
+        let folder = |flags: &[&str]| load(flags, &[], "").unwrap().data_directory;
+        assert_eq!(folder(&[]), PathBuf::from("mempool_data"));
+        assert_eq!(folder(&["--test-mode"]), PathBuf::from("mempool_data_test"));
+        assert_eq!(folder(&["--test-mode", "--data-dir=d"]), PathBuf::from("d"));
     }
 
     #[test]

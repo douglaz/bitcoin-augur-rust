@@ -17,7 +17,7 @@ Each setting is taken from the first place that has it:
 | `bitcoin_rpc.cookie_file` | `--rpc-cookie-file` | see [Credentials](#credentials) |
 | `bitcoin_rpc.connect_timeout_secs` | `--rpc-connect-timeout-secs` | `10` |
 | `bitcoin_rpc.timeout_secs` | `--rpc-timeout-secs` | `120` |
-| `persistence.data_directory` | `--data-dir` | `mempool_data` |
+| `persistence.data_directory` | `--data-dir` | `mempool_data`, or `mempool_data_test` in test mode |
 | `persistence.cleanup_days` | `--cleanup-days` | `30` |
 | `persistence.init_from_store` | `--init-from-store` | `false` |
 | `collector.interval_ms` | `--interval-secs`, in seconds | `30000` |

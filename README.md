@@ -21,10 +21,10 @@ nix develop
 cargo build --release
 ```
 
-Try it without a node. Test mode invents a small mempool, so give it its own data folder:
+Try it without a node. Test mode invents a small mempool and keeps it apart, in `mempool_data_test`:
 
 ```sh
-./target/release/bitcoin-augur-server --host 127.0.0.1 --test-mode --data-dir /tmp/augur-test
+./target/release/bitcoin-augur-server --host 127.0.0.1 --test-mode
 ```
 
 In another terminal:
