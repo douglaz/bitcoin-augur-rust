@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -12,7 +12,7 @@ use crate::mempool_transaction::MempoolTransaction;
 /// # Example
 /// ```
 /// use bitcoin_augur::{MempoolSnapshot, MempoolTransaction};
-/// use chrono::Utc;
+/// use jiff::Timestamp;
 ///
 /// let transactions = vec![
 ///     MempoolTransaction::new(400, 1000),  // 10 sat/vB
@@ -22,7 +22,7 @@ use crate::mempool_transaction::MempoolTransaction;
 /// let snapshot = MempoolSnapshot::from_transactions(
 ///     transactions,
 ///     850000,
-///     Utc::now(),
+///     Timestamp::now(),
 /// );
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -31,7 +31,8 @@ pub struct MempoolSnapshot {
     pub block_height: u32,
 
     /// When this snapshot was taken
-    pub timestamp: DateTime<Utc>,
+    #[serde(serialize_with = "crate::internal::stored_time::serialize")]
+    pub timestamp: Timestamp,
 
     /// Map of fee rate bucket indices to total transaction weight
     /// The key is the bucket index (calculated logarithmically)
@@ -43,7 +44,7 @@ impl MempoolSnapshot {
     /// Creates a new mempool snapshot.
     pub fn new(
         block_height: u32,
-        timestamp: DateTime<Utc>,
+        timestamp: Timestamp,
         bucketed_weights: BTreeMap<i32, u64>,
     ) -> Self {
         Self {
@@ -65,7 +66,7 @@ impl MempoolSnapshot {
     pub fn from_transactions(
         transactions: Vec<MempoolTransaction>,
         block_height: u32,
-        timestamp: DateTime<Utc>,
+        timestamp: Timestamp,
     ) -> Self {
         let bucketed_weights =
             crate::internal::bucket_creator::create_fee_rate_buckets(&transactions);
@@ -80,7 +81,7 @@ impl MempoolSnapshot {
     /// Creates an empty mempool snapshot.
     ///
     /// This can be useful for testing or when no mempool data is available.
-    pub fn empty(block_height: u32, timestamp: DateTime<Utc>) -> Self {
+    pub fn empty(block_height: u32, timestamp: Timestamp) -> Self {
         Self {
             block_height,
             timestamp,
@@ -105,7 +106,7 @@ mod tests {
 
     #[test]
     fn test_empty_snapshot() {
-        let snapshot = MempoolSnapshot::empty(850000, Utc::now());
+        let snapshot = MempoolSnapshot::empty(850000, Timestamp::now());
         assert_eq!(snapshot.block_height, 850000);
         assert_eq!(snapshot.total_weight(), 0);
         assert_eq!(snapshot.bucket_count(), 0);
@@ -113,7 +114,7 @@ mod tests {
 
     #[test]
     fn test_snapshot_metadata() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let mut buckets = BTreeMap::new();
         buckets.insert(100, 1000);
         buckets.insert(200, 2000);

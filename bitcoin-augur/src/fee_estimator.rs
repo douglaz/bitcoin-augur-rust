@@ -1,5 +1,6 @@
-use chrono::{Duration, Utc};
+use jiff::Timestamp;
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use crate::{
     error::{AugurError, Result},
@@ -16,7 +17,7 @@ use crate::{
 /// # Example
 /// ```no_run
 /// use bitcoin_augur::{FeeEstimator, MempoolSnapshot, MempoolTransaction};
-/// use chrono::Utc;
+/// use jiff::Timestamp;
 ///
 /// // Initialize the estimator with default settings
 /// let fee_estimator = FeeEstimator::new();
@@ -26,7 +27,7 @@ use crate::{
 /// let snapshot = MempoolSnapshot::from_transactions(
 ///     transactions,
 ///     850000,
-///     Utc::now(),
+///     Timestamp::now(),
 /// );
 ///
 /// // Calculate fee estimates using historical snapshots
@@ -186,7 +187,7 @@ impl FeeEstimator {
         let mut snapshots: Vec<&MempoolSnapshot> = snapshots.iter().collect();
         snapshots.sort_by_key(|snapshot| snapshot.timestamp);
         let Some(&latest) = snapshots.last() else {
-            return Ok(FeeEstimate::empty(Utc::now()));
+            return Ok(FeeEstimate::empty(Timestamp::now()));
         };
 
         let inflows = |window| calculate_inflows(&snapshots, window, self.bucket_min);
@@ -217,8 +218,8 @@ impl Default for FeeEstimator {
     fn default() -> Self {
         Self {
             probabilities: Self::DEFAULT_PROBABILITIES.to_vec(),
-            short_term_window: Duration::minutes(30),
-            long_term_window: Duration::hours(24),
+            short_term_window: Duration::from_secs(30 * 60),
+            long_term_window: Duration::from_secs(24 * 60 * 60),
             bucket_min: 0,
             calculator: FeeCalculator::new(
                 Self::DEFAULT_PROBABILITIES,

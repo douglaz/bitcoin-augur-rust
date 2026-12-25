@@ -9,7 +9,7 @@ use bitcoin_augur_server::bitcoin::{BitcoinClient, MockBitcoinClient};
 use bitcoin_augur_server::persistence::SnapshotStore;
 use bitcoin_augur_server::server::create_app;
 use bitcoin_augur_server::service::MempoolCollector;
-use chrono::Utc;
+use jiff::Timestamp;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
@@ -51,7 +51,7 @@ impl Server {
         let data = TempDir::new()?;
         let store = SnapshotStore::new(data.path())?;
         let scenario = scenarios::all().into_iter().find(|s| s.id == id).unwrap();
-        let end = Utc::now().timestamp_millis() / 1000 * 1000 - seconds_ago * 1000;
+        let end = Timestamp::now().as_millisecond() / 1000 * 1000 - seconds_ago * 1000;
         let shift = end - scenario.snapshots.last().unwrap().time_ms;
         for snapshot in &scenario.snapshots {
             let mut snapshot = snapshot.clone();
@@ -59,7 +59,7 @@ impl Server {
             store.save_snapshot(&snapshot.to_mempool_snapshot())?;
         }
         if seconds_ago > 0 {
-            store.save_snapshot(&MempoolSnapshot::empty(900_000, Utc::now()))?;
+            store.save_snapshot(&MempoolSnapshot::empty(900_000, Timestamp::now()))?;
         }
         let collector = Arc::new(MempoolCollector::new(
             BitcoinClient::Mock(MockBitcoinClient::new()),
@@ -120,7 +120,7 @@ async fn fees_for_a_target_are_the_recorded_answers() -> anyhow::Result<()> {
 async fn historical_fees_are_the_recorded_answers() -> anyhow::Result<()> {
     let hours = 5 * 3600;
     let server = Server::new("congested-0", 1.0, hours).await?;
-    let time = Utc::now().timestamp() - hours;
+    let time = Timestamp::now().as_second() - hours;
     let (status, body) = server
         .get(&format!("/historical_fee?timestamp={time}"))
         .await?;
@@ -143,7 +143,7 @@ async fn no_fee_is_quoted_from_a_single_snapshot() -> anyhow::Result<()> {
 #[tokio::test]
 async fn historical_fees_need_a_time_with_data() -> anyhow::Result<()> {
     let server = Server::new("busy-0", 1.0, 0).await?;
-    let now = Utc::now().timestamp();
+    let now = Timestamp::now().as_second();
     for (query, expected) in [
         (String::new(), StatusCode::BAD_REQUEST),
         (format!("?timestamp={}", i64::MAX), StatusCode::BAD_REQUEST),

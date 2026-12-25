@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -14,9 +14,9 @@ use std::fmt;
 /// use bitcoin_augur::FeeEstimate;
 ///
 /// // Assuming you have a fee estimate from the estimator
-/// # use chrono::Utc;
+/// # use jiff::Timestamp;
 /// # use std::collections::BTreeMap;
-/// # let fee_estimate = FeeEstimate::empty(Utc::now());
+/// # let fee_estimate = FeeEstimate::empty(Timestamp::now());
 ///
 /// // Get fee rate for confirming within 6 blocks with 95% confidence
 /// let fee_rate = fee_estimate.get_fee_rate(6, 0.95);
@@ -33,12 +33,13 @@ pub struct FeeEstimate {
     pub estimates: BTreeMap<u32, BlockTarget>,
 
     /// When this estimate was calculated
-    pub timestamp: DateTime<Utc>,
+    #[serde(serialize_with = "crate::internal::stored_time::serialize")]
+    pub timestamp: Timestamp,
 }
 
 impl FeeEstimate {
     /// Creates a new fee estimate.
-    pub fn new(estimates: BTreeMap<u32, BlockTarget>, timestamp: DateTime<Utc>) -> Self {
+    pub fn new(estimates: BTreeMap<u32, BlockTarget>, timestamp: Timestamp) -> Self {
         Self {
             estimates,
             timestamp,
@@ -46,7 +47,7 @@ impl FeeEstimate {
     }
 
     /// Creates an empty fee estimate with no estimates available.
-    pub fn empty(timestamp: DateTime<Utc>) -> Self {
+    pub fn empty(timestamp: Timestamp) -> Self {
         Self {
             estimates: BTreeMap::new(),
             timestamp,
@@ -222,7 +223,7 @@ mod tests {
 
     #[test]
     fn test_empty_fee_estimate() {
-        let estimate = FeeEstimate::empty(Utc::now());
+        let estimate = FeeEstimate::empty(Timestamp::now());
         assert!(estimate.estimates.is_empty());
         assert_eq!(estimate.get_fee_rate(6, 0.95), None);
     }
@@ -238,7 +239,7 @@ mod tests {
         let mut estimates = BTreeMap::new();
         estimates.insert(6, block_target);
 
-        let fee_estimate = FeeEstimate::new(estimates, Utc::now());
+        let fee_estimate = FeeEstimate::new(estimates, Timestamp::now());
 
         assert_eq!(fee_estimate.get_fee_rate(6, 0.5), Some(5.0));
         assert_eq!(fee_estimate.get_fee_rate(6, 0.95), Some(10.0));
@@ -254,7 +255,7 @@ mod tests {
         estimates.insert(6, BlockTarget::new(6, BTreeMap::new()));
         estimates.insert(12, BlockTarget::new(12, BTreeMap::new()));
 
-        let fee_estimate = FeeEstimate::new(estimates, Utc::now());
+        let fee_estimate = FeeEstimate::new(estimates, Timestamp::now());
 
         assert_eq!(fee_estimate.get_nearest_block_target(6), Some(6));
         assert_eq!(fee_estimate.get_nearest_block_target(7), Some(6));

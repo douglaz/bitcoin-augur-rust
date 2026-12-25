@@ -1,6 +1,7 @@
 use bitcoin_augur::{FeeEstimator, MempoolSnapshot, MempoolTransaction};
-use chrono::{Duration, Utc};
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
+use jiff::Timestamp;
+use std::time::Duration;
 
 /// Generate multiple snapshots over time, two for each block so that there is inflow to simulate
 fn generate_snapshot_history(
@@ -8,7 +9,7 @@ fn generate_snapshot_history(
     txs_per_snapshot: usize,
 ) -> Vec<MempoolSnapshot> {
     let mut snapshots = Vec::with_capacity(num_snapshots);
-    let mut base_time = Utc::now() - Duration::hours(24);
+    let mut base_time = Timestamp::now() - Duration::from_secs(24 * 60 * 60);
     let mut height = 800000;
 
     for i in 0..num_snapshots {
@@ -24,7 +25,7 @@ fn generate_snapshot_history(
         let snapshot = MempoolSnapshot::from_transactions(transactions, height, base_time);
         snapshots.push(snapshot);
 
-        base_time += Duration::minutes(10);
+        base_time += Duration::from_secs(10 * 60);
         height += i as u32 % 2;
     }
 
@@ -80,8 +81,8 @@ fn benchmark_confidence_levels(c: &mut Criterion) {
         let estimator = FeeEstimator::with_config(
             vec![*confidence],
             FeeEstimator::DEFAULT_BLOCK_TARGETS.to_vec(),
-            Duration::minutes(30),
-            Duration::hours(24),
+            Duration::from_secs(30 * 60),
+            Duration::from_secs(24 * 60 * 60),
         )
         .expect("Valid config");
 

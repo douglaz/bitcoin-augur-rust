@@ -11,7 +11,7 @@
 //! # Example
 //! ```no_run
 //! use bitcoin_augur::{FeeEstimator, MempoolSnapshot, MempoolTransaction};
-//! use chrono::Utc;
+//! use jiff::Timestamp;
 //!
 //! // Initialize the estimator with default settings
 //! let fee_estimator = FeeEstimator::new();
@@ -25,7 +25,7 @@
 //! let snapshot = MempoolSnapshot::from_transactions(
 //!     transactions,
 //!     850000,  // current block height
-//!     Utc::now(),
+//!     Timestamp::now(),
 //! );
 //!
 //! // Calculate fee estimates using historical snapshots

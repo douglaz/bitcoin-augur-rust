@@ -6,7 +6,7 @@ use bitcoin_augur_server::bitcoin::{BitcoinClient, BitcoinRpcClient, BitcoinRpcC
 use bitcoin_augur_server::persistence::SnapshotStore;
 use bitcoin_augur_server::server::create_app;
 use bitcoin_augur_server::service::MempoolCollector;
-use chrono::Utc;
+use jiff::Timestamp;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
@@ -144,7 +144,7 @@ async fn requests_and_collections_do_not_need_the_disk() -> anyhow::Result<()> {
     let server = Server::new(Duration::from_secs(30)).await?;
     let store = SnapshotStore::new(server.data.path())?;
     for minutes in [20, 10] {
-        let time = Utc::now() - chrono::Duration::minutes(minutes);
+        let time = Timestamp::now() - Duration::from_secs(60 * minutes);
         store.save_snapshot(&MempoolSnapshot::new(
             850_000,
             time,

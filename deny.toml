@@ -12,11 +12,9 @@ allow = [
     "BSD-2-Clause",
     "BSD-3-Clause",
     "ISC",
-    "Unicode-DFS-2016",
     "Unicode-3.0",  # Used by ICU and related crates
     "CC0-1.0",
     "Zlib",
-    "OpenSSL",
     "MPL-2.0",
 ]
 
@@ -43,18 +41,12 @@ db-path = "~/.cargo/advisory-db"
 # URL(s) to the advisory database
 db-urls = ["https://github.com/rustsec/advisory-db"]
 
-# Ignore specific advisories
-ignore = [
-    "RUSTSEC-2024-0436", # paste - unmaintained but used indirectly via statrs
-    "RUSTSEC-2026-0543", # chrono - unmaintained, no fixed release; review before the first release
-]
-
 [sources]
 # Lint level for crates from unknown registries
-unknown-registry = "warn"
+unknown-registry = "deny"
 
 # Lint level for crates from unknown git sources
-unknown-git = "warn"
+unknown-git = "deny"
 
 # Allow git sources
 allow-git = []

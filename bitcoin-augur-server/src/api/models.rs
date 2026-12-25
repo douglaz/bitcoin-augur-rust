@@ -1,5 +1,5 @@
 use bitcoin_augur::{BlockTarget, FeeEstimate};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -77,9 +77,9 @@ fn transform_block_target(target: BlockTarget) -> BTreeMap<String, ProbabilityRe
 }
 
 /// Format timestamp to ISO 8601 with milliseconds and UTC timezone
-fn format_timestamp(timestamp: DateTime<Utc>) -> String {
+fn format_timestamp(timestamp: Timestamp) -> String {
     // Format: "2025-01-20T12:00:00.000Z"
-    timestamp.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+    format!("{timestamp:.3}")
 }
 
 #[cfg(test)]
@@ -105,7 +105,7 @@ mod tests {
 
         let fee_estimate = FeeEstimate {
             estimates,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
         };
 
         let response = transform_fee_estimate(fee_estimate, false);
@@ -119,9 +119,7 @@ mod tests {
 
     #[test]
     fn test_format_timestamp() {
-        let timestamp = DateTime::parse_from_rfc3339("2025-01-20T12:00:00.123Z")
-            .unwrap()
-            .with_timezone(&Utc);
+        let timestamp = "2025-01-20T12:00:00.123999Z".parse().unwrap();
 
         let formatted = format_timestamp(timestamp);
         assert_eq!(formatted, "2025-01-20T12:00:00.123Z");

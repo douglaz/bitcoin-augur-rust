@@ -1,8 +1,12 @@
 //! What the estimator refuses or withholds, some of it where Block's version answers.
 
 use bitcoin_augur::{AugurError, FeeEstimate, FeeEstimator, MempoolSnapshot, MempoolTransaction};
-use chrono::{DateTime, Duration, Utc};
+use jiff::Timestamp;
 use proptest::prelude::*;
+use std::time::Duration;
+
+const MINUTE: Duration = Duration::from_secs(60);
+const HOUR: Duration = Duration::from_secs(60 * 60);
 
 const NOT_A_FEE_TARGET: [f64; 7] = [
     f64::NAN,
@@ -14,8 +18,8 @@ const NOT_A_FEE_TARGET: [f64; 7] = [
     1000.0,
 ];
 
-fn start() -> DateTime<Utc> {
-    DateTime::from_timestamp(1_760_000_000, 0).unwrap()
+fn start() -> Timestamp {
+    Timestamp::from_second(1_760_000_000).unwrap()
 }
 
 /// Ten hours of heavy inflow at 2 to 41 sat/vB.
@@ -25,7 +29,7 @@ fn busy_history() -> Vec<MempoolSnapshot> {
             let transactions = (0..60 + i % 2 * 60)
                 .map(|k| MempoolTransaction::new(100_000, 25_000 * (2 + k % 40)))
                 .collect();
-            let time = start() + Duration::minutes(5 * i as i64);
+            let time = start() + MINUTE * 5 * i as u32;
             MempoolSnapshot::from_transactions(transactions, 900_000 + i as u32 / 2, time)
         })
         .collect()
@@ -35,8 +39,8 @@ fn estimator(probabilities: &[f64], targets: &[f64]) -> Result<FeeEstimator, Aug
     FeeEstimator::with_config(
         probabilities.to_vec(),
         targets.to_vec(),
-        Duration::minutes(30),
-        Duration::hours(24),
+        MINUTE * 30,
+        HOUR * 24,
     )
 }
 
@@ -110,7 +114,7 @@ fn custom_time_windows_change_a_quote() {
         .map(|i| {
             let new = if i < 96 { 10_000 } else { 3_000_000 };
             let buckets = [(100, 5_000_000 + i % 2 * new)].into();
-            let time = start() + Duration::minutes(5 * i as i64);
+            let time = start() + MINUTE * 5 * i as u32;
             MempoolSnapshot::new(900_000 + i as u32 / 2, time, buckets)
         })
         .collect();
@@ -121,11 +125,11 @@ fn custom_time_windows_change_a_quote() {
             .unwrap()
             .get_fee_rate(72, 0.5)
     };
-    let defaults = quote(Duration::minutes(30), Duration::hours(24));
-    assert!(quote(Duration::minutes(30), Duration::hours(1)) > defaults);
-    assert!(quote(Duration::hours(10), Duration::hours(24)) < defaults);
+    let defaults = quote(MINUTE * 30, HOUR * 24);
+    assert!(quote(MINUTE * 30, HOUR) > defaults);
+    assert!(quote(HOUR * 10, HOUR * 24) < defaults);
     // No two snapshots of one block fit in a minute.
-    assert_eq!(quote(Duration::minutes(1), Duration::hours(24)), None);
+    assert_eq!(quote(MINUTE, HOUR * 24), None);
 }
 
 #[test]
@@ -145,7 +149,7 @@ proptest! {
         stored in prop::collection::vec(
             (
                 0u32..4,
-                0i64..7_200_000,
+                0u64..7_200_000,
                 prop::collection::btree_map(
                     prop_oneof![-300i32..1200, any::<i32>()],
                     prop_oneof![0u64..20_000_000, any::<u64>()],
@@ -159,7 +163,7 @@ proptest! {
         let snapshots: Vec<_> = stored
             .into_iter()
             .map(|(height, ms, buckets)| {
-                MempoolSnapshot::new(height, start() + Duration::milliseconds(ms), buckets)
+                MempoolSnapshot::new(height, start() + Duration::from_millis(ms), buckets)
             })
             .collect();
         let estimator = FeeEstimator::new().with_min_fee_rate(floor).unwrap();

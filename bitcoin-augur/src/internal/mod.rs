@@ -3,6 +3,7 @@ pub(crate) mod bucket_creator;
 mod buckets;
 mod fee_calculator;
 mod inflow_calculator;
+pub(crate) mod stored_time;
 
 pub(crate) use bucket_creator::BUCKET_MAX;
 pub(crate) use buckets::dense_buckets;

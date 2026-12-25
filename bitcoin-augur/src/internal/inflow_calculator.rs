@@ -1,6 +1,7 @@
-use chrono::Duration;
+use jiff::SignedDuration;
 use ndarray::{Array1, Zip};
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use crate::internal::{dense_buckets, BUCKET_MAX};
 use crate::mempool_snapshot::MempoolSnapshot;
@@ -22,7 +23,12 @@ pub(crate) fn calculate_inflows(
 
     let mut blocks: BTreeMap<u32, (&MempoolSnapshot, &MempoolSnapshot)> = BTreeMap::new();
     for &snapshot in snapshots {
-        if latest.timestamp - snapshot.timestamp <= timeframe {
+        if latest
+            .timestamp
+            .duration_since(snapshot.timestamp)
+            .unsigned_abs()
+            <= timeframe
+        {
             blocks
                 .entry(snapshot.block_height)
                 .and_modify(|(_, last)| *last = snapshot)
@@ -31,15 +37,15 @@ pub(crate) fn calculate_inflows(
     }
 
     let mut inflows = Array1::zeros((BUCKET_MAX - bucket_min + 1) as usize);
-    let mut observed = Duration::zero();
+    let mut observed = SignedDuration::ZERO;
     for (first, last) in blocks.into_values() {
-        observed += last.timestamp - first.timestamp;
+        observed += last.timestamp.duration_since(first.timestamp);
         Zip::from(&mut inflows)
             .and(&dense_buckets(first, bucket_min))
             .and(&dense_buckets(last, bucket_min))
             .for_each(|inflow, before, after| *inflow += (after - before).max(0.0));
     }
 
-    let seconds = observed.num_seconds();
+    let seconds = observed.as_secs();
     (seconds > 0).then(|| inflows * (600.0 / seconds as f64))
 }
