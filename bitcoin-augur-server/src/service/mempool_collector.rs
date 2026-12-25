@@ -7,7 +7,7 @@ use tokio::task::{spawn_blocking, JoinError};
 use tokio::time::{interval, Duration, Instant, MissedTickBehavior};
 use tracing::{error, info};
 
-use crate::bitcoin::{BitcoinClient, BitcoinRpc, RpcError};
+use crate::bitcoin::{BitcoinClient, RpcError};
 use crate::persistence::{compact, PersistenceError, SnapshotStore};
 
 /// The estimator looks at the last 24 hours.
@@ -255,14 +255,13 @@ impl MempoolCollector {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bitcoin::MockBitcoinClient;
     use jiff::SignedDuration;
     use tempfile::TempDir;
 
     fn collector() -> (Arc<MempoolCollector>, TempDir) {
         let dir = TempDir::new().unwrap();
         let collector = MempoolCollector::new(
-            BitcoinClient::Mock(MockBitcoinClient::new()),
+            BitcoinClient::Mock,
             SnapshotStore::new(dir.path()).unwrap(),
             FeeEstimator::new(),
             Duration::from_secs(30),

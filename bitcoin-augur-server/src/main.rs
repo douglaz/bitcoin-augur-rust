@@ -10,7 +10,7 @@ use tracing::{error, info};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
 use bitcoin_augur_server::{
-    bitcoin::{BitcoinClient, BitcoinRpcClient, MockBitcoinClient},
+    bitcoin::{BitcoinClient, BitcoinRpcClient},
     cli::Cli,
     config::{load_address, AppConfig},
     persistence::SnapshotStore,
@@ -55,7 +55,7 @@ async fn run(cli: Cli) -> Result<()> {
 
     let bitcoin_client = if config.test_mode {
         info!("Running in test mode - using mock Bitcoin client");
-        BitcoinClient::Mock(MockBitcoinClient::new())
+        BitcoinClient::Mock
     } else {
         BitcoinClient::Real(
             BitcoinRpcClient::new(config.bitcoin_rpc).context("Failed to set up the RPC client")?,

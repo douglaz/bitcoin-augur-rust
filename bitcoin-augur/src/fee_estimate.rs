@@ -32,7 +32,7 @@ pub struct FeeEstimate {
     /// Map of block targets to their respective BlockTarget estimates
     pub estimates: BTreeMap<u32, BlockTarget>,
 
-    /// When this estimate was calculated
+    /// The time of the newest snapshot it comes from
     #[serde(serialize_with = "crate::internal::stored_time::serialize")]
     pub timestamp: Timestamp,
 }

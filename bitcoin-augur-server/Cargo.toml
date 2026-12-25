@@ -22,11 +22,9 @@ bitcoin-augur = { path = "../bitcoin-augur" }
 
 # Async runtime
 tokio = { workspace = true }
-async-trait = "0.1"
 
 # Web framework
 axum = { workspace = true }
-tower = { workspace = true }
 tower-http = { workspace = true }
 
 # HTTP client for Bitcoin RPC
