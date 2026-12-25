@@ -1,15 +1,22 @@
 use axum::{extract::State, routing::get, Router};
+use std::future::{Future, IntoFuture};
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::signal::unix::{signal, SignalKind};
+use tokio::sync::Notify;
 use tower_http::{
     cors::{Any, CorsLayer},
     trace::{DefaultMakeSpan, DefaultOnRequest, DefaultOnResponse, TraceLayer},
 };
-use tracing::{info, Level};
+use tracing::{info, warn, Level};
 
 use crate::{
     api::{get_fee_for_target, get_fees, get_historical_fee, ApiError},
     service::MempoolCollector,
 };
+
+/// How long open requests may take to finish after the signal to stop
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
 /// Create the Axum application router
 pub fn create_app(collector: Arc<MempoolCollector>) -> Router {
@@ -47,29 +54,52 @@ async fn health_check(
     }
 }
 
-/// Run the HTTP server
-pub async fn run_server(app: Router, host: String, port: u16) -> Result<(), std::io::Error> {
-    let addr = format!("{}:{}", host, port);
-    let listener = tokio::net::TcpListener::bind(&addr).await?;
+/// Run the HTTP server until `shutdown` ends
+pub async fn run_server(
+    app: Router,
+    host: &str,
+    port: u16,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    let listener = tokio::net::TcpListener::bind((host, port)).await?;
 
-    info!("HTTP server listening on http://{addr}");
+    info!(
+        "HTTP server listening on http://{address}",
+        address = listener.local_addr()?
+    );
     info!("API endpoints:");
     info!("  GET /fees - Current fee estimates");
     info!("  GET /fees/target/{{num_blocks}} - Fee estimates for specific target");
     info!("  GET /historical_fee?timestamp={{unix_ts}} - Historical fee estimates");
     info!("  GET /health - Health check");
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .map_err(std::io::Error::other)
+    let stopping = Arc::new(Notify::new());
+    let stop = stopping.clone();
+    let server = axum::serve(listener, app).with_graceful_shutdown(async move {
+        shutdown.await;
+        stop.notify_one();
+    });
+    tokio::select! {
+        result = server.into_future() => result,
+        () = async {
+            stopping.notified().await;
+            tokio::time::sleep(SHUTDOWN_GRACE).await;
+        } => {
+            warn!("Closing connections that are still open");
+            Ok(())
+        }
+    }
 }
 
-/// Graceful shutdown signal handler
-async fn shutdown_signal() {
-    tokio::signal::ctrl_c()
-        .await
-        .expect("Failed to install CTRL+C signal handler");
-
-    info!("Received shutdown signal, shutting down gracefully...");
+/// Ends at the first SIGTERM or SIGINT. The signals are caught from the call on, not from the
+/// first poll. A process with ID 1, as in a container, would otherwise ignore SIGTERM.
+pub fn shutdown_signal() -> std::io::Result<impl Future<Output = ()> + Send + 'static> {
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    Ok(async move {
+        tokio::select! {
+            _ = terminate.recv() => info!("Received SIGTERM, shutting down"),
+            _ = interrupt.recv() => info!("Received SIGINT, shutting down"),
+        }
+    })
 }

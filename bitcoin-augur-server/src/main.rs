@@ -4,6 +4,8 @@ use anyhow::{Context, Result};
 use bitcoin_augur::FeeEstimator;
 use clap::Parser;
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::runtime::Runtime;
 use tracing::{error, info};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
@@ -12,12 +14,19 @@ use bitcoin_augur_server::{
     cli::Cli,
     config::AppConfig,
     persistence::SnapshotStore,
-    server::{create_app, run_server},
+    server::{create_app, run_server, shutdown_signal},
     service::MempoolCollector,
 };
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    let runtime = Runtime::new().context("Failed to start the async runtime")?;
+    let result = runtime.block_on(run());
+    // Don't wait long for work that can't be interrupted, such as a slow disk or name lookup.
+    runtime.shutdown_timeout(Duration::from_secs(2));
+    result
+}
+
+async fn run() -> Result<()> {
     // Parse CLI arguments
     let cli = Cli::parse();
 
@@ -35,6 +44,8 @@ async fn main() -> Result<()> {
                 .compact(),
         )
         .init();
+
+    let mut shutdown = Box::pin(shutdown_signal().context("Failed to listen for signals")?);
 
     // Passwords are redacted in debug output
     info!("Bitcoin Augur Server starting with {config:?}");
@@ -64,8 +75,11 @@ async fn main() -> Result<()> {
         fee_estimator,
         config.interval,
     ));
-    if let Err(e) = collector.load_history(config.init_from_store).await {
-        error!("Failed to load stored snapshots, starting without them: {e}");
+    tokio::select! {
+        () = &mut shutdown => return Ok(()),
+        result = collector.load_history(config.init_from_store) => if let Err(e) = result {
+            error!("Failed to load stored snapshots, starting without them: {e}");
+        }
     }
 
     tokio::spawn(collector.clone().run());
@@ -74,7 +88,7 @@ async fn main() -> Result<()> {
     // Create and run HTTP server
     let app = create_app(collector);
 
-    run_server(app, config.host, config.port)
+    run_server(app, &config.host, config.port, shutdown)
         .await
         .context("Failed to run HTTP server")?;
 
