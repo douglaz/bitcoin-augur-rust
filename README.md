@@ -214,7 +214,7 @@ The Docker image includes:
 ### Environment Variables
 
 ```bash
-# Logging level
+# Log filter, see the configuration guide for all other settings
 RUST_LOG=debug|info|warn|error
 
 # SSL certificates (auto-configured)
@@ -256,13 +256,10 @@ collection interval.
 #### Environment Variables
 
 ```bash
-# Bitcoin RPC authentication
-export AUGUR_BITCOIN_RPC_USERNAME=myuser
-export AUGUR_BITCOIN_RPC_PASSWORD=mypass
-
-# Or use standard Bitcoin environment variables
-export BITCOIN_RPC_USERNAME=myuser
-export BITCOIN_RPC_PASSWORD=mypass
+export AUGUR_BITCOIN_RPC_USERNAME=myuser   # or BITCOIN_RPC_USERNAME
+export AUGUR_BITCOIN_RPC_PASSWORD=mypass   # or BITCOIN_RPC_PASSWORD
+export AUGUR_SERVER_PORT=8080
+export RUST_LOG=info
 
 bitcoin-augur-server
 ```
@@ -295,6 +292,9 @@ Run with config file:
 bitcoin-augur-server --config config.yaml
 ```
 
+A flag wins over the environment, the environment over the file, and the file over the default. The
+[configuration guide](docs/configuration.md) lists every setting.
+
 ### API Endpoints
 
 #### Get Current Fee Estimates
@@ -303,48 +303,33 @@ bitcoin-augur-server --config config.yaml
 # Get all fee estimates
 curl http://localhost:8080/fees
 
-# Response format:
+# Response format, in sat/vB per block target and probability:
 {
-  "timestamp": "2024-08-30T12:00:00Z",
+  "mempool_update_time": "2026-08-30T12:00:00.000Z",
   "estimates": {
     "6": {
-      "0.05": 2.5,
-      "0.20": 3.8,
-      "0.50": 5.2,
-      "0.80": 8.1,
-      "0.95": 12.3
-    },
-    "144": {
-      "0.05": 1.2,
-      "0.20": 1.8,
-      "0.50": 2.5,
-      "0.80": 3.9,
-      "0.95": 5.7
+      "probabilities": {
+        "0.05": { "fee_rate": 2.5 },
+        "0.95": { "fee_rate": 12.3 }
+      }
     }
   }
 }
 ```
+
+With `"stale": true` in the response the fees are too old to trust, see [Health Check](#health-check). Otherwise the
+field is missing.
 
 #### Get Fee for Specific Target
 
 Targets from 3 to 144 blocks are supported. Others get a `400` error.
 
 ```bash
-# Get fee estimate for 6 block confirmation
+# Get fee estimate for 6 block confirmation, in the same format as /fees
 curl http://localhost:8080/fees/target/6
-
-# Response:
-{
-  "blocks": 6,
-  "probabilities": {
-    "0.05": 2.5,
-    "0.20": 3.8,
-    "0.50": 5.2,
-    "0.80": 8.1,
-    "0.95": 12.3
-  }
-}
 ```
+
+A few of these are calculated at the same time. Beyond that the answer is a `503` error; try again.
 
 #### Get Historical Fee Estimates
 
@@ -359,6 +344,14 @@ curl "http://localhost:8080/historical_fee?timestamp=1693411200"
 curl http://localhost:8080/health
 # Returns: OK
 ```
+
+The answer is a `503` error with the reason in `message` when the fees can't be trusted: before the first successful
+mempool collection, and when none has succeeded for three collection intervals, or 90 seconds if that is longer.
+
+#### Access
+
+The server listens on all network interfaces and lets any website read it. Fee quotes are public data. Use
+`--host 127.0.0.1` to keep it to the local machine.
 
 ### Using as a Library
 
@@ -522,7 +515,7 @@ This implementation maintains full API compatibility with the original Kotlin im
 
 - **No hardcoded credentials**: All sensitive data via environment variables or config files
 - **Cookie authentication**: Support for Bitcoin Core cookie files
-- **CORS configuration**: Configurable CORS headers for API access
+- **Open access**: Any website may read the API, because fee quotes are public data
 - **Dependency auditing**: Regular security audits via `cargo audit`
 - **Static binary**: No runtime dependencies reduces attack surface
 
@@ -533,6 +526,7 @@ The server provides detailed logging via the `tracing` crate:
 ```bash
 # Set log level
 bitcoin-augur-server --log-filter "bitcoin_augur_server=debug,bitcoin_augur=info"
+RUST_LOG=debug bitcoin-augur-server
 
 # Log levels: error, warn, info, debug, trace
 ```
