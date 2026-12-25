@@ -69,6 +69,12 @@ pub enum RpcError {
     #[error("Invalid response: no result for {0}")]
     MissingResult(&'static str),
 
+    #[error("The node is still syncing the block chain")]
+    Syncing,
+
+    #[error("The node is still loading its saved mempool")]
+    LoadingMempool,
+
     #[error("{unreadable} of {total} mempool entries can't be read")]
     UnreadableEntries { unreadable: usize, total: usize },
 }
@@ -87,6 +93,8 @@ impl RpcError {
             Self::JsonError(_) | Self::MissingResult(_) => {
                 "the Bitcoin node gave an answer that can't be read"
             }
+            Self::Syncing => "the Bitcoin node is still syncing",
+            Self::LoadingMempool => "the Bitcoin node is still loading its mempool",
             Self::UnreadableEntries { .. } => "the mempool has entries that can't be read",
         }
     }
@@ -118,6 +126,12 @@ struct RpcErrorResponse {
 #[derive(Deserialize)]
 struct BlockchainInfo {
     blocks: u32,
+    initialblockdownload: bool,
+}
+
+#[derive(Deserialize)]
+struct MempoolInfo {
+    loaded: bool,
 }
 
 #[derive(Deserialize)]
@@ -182,6 +196,8 @@ impl BitcoinRpcClient {
             .basic_auth(username, Some(password))
             .json(&json!([
                 {"jsonrpc": "1.0", "id": "height", "method": "getblockchaininfo", "params": []},
+                // Before the listing: a mempool that is loaded now is complete in the next answer.
+                {"jsonrpc": "1.0", "id": "info", "method": "getmempoolinfo", "params": []},
                 // true asks for the details of every transaction
                 {"jsonrpc": "1.0", "id": "mempool", "method": "getrawmempool", "params": [true]},
             ]))
@@ -217,7 +233,15 @@ fn parse_height_and_mempool(body: &[u8]) -> Result<(u32, Vec<MempoolTransaction>
         }
     };
 
+    // The mempool is nearly empty in both states, so the fees would look right and be too low.
     let info: BlockchainInfo = serde_json::from_str(result("height")?.get())?;
+    if info.initialblockdownload {
+        return Err(RpcError::Syncing);
+    }
+    let mempool: MempoolInfo = serde_json::from_str(result("info")?.get())?;
+    if !mempool.loaded {
+        return Err(RpcError::LoadingMempool);
+    }
     let entries: HashMap<String, &RawValue> = serde_json::from_str(result("mempool")?.get())?;
 
     let transactions: Vec<_> = entries
@@ -261,8 +285,14 @@ mod tests {
     }
 
     fn answer(mempool: Value) -> ResponseTemplate {
+        answer_while(false, true, mempool)
+    }
+
+    fn answer_while(syncing: bool, loaded: bool, mempool: Value) -> ResponseTemplate {
+        let chain = json!({"blocks": 850_000, "initialblockdownload": syncing});
         ResponseTemplate::new(200).set_body_json(json!([
-            {"result": {"blocks": 850_000}, "error": null, "id": "height"},
+            {"result": chain, "error": null, "id": "height"},
+            {"result": {"loaded": loaded}, "error": null, "id": "info"},
             {"result": mempool, "error": null, "id": "mempool"},
         ]))
     }
@@ -272,7 +302,7 @@ mod tests {
         let node = MockServer::start().await;
         Mock::given(method("POST"))
             .and(header("authorization", "Basic dGVzdDpwYXNz"))
-            .and(body_partial_json(json!([{}, {"params": [true]}])))
+            .and(body_partial_json(json!([{}, {}, {"params": [true]}])))
             .respond_with(response)
             .mount(&node)
             .await;
@@ -321,13 +351,17 @@ mod tests {
     #[tokio::test]
     async fn answers_without_a_mempool_listing_are_failures() {
         let ok = |body: Value| ResponseTemplate::new(200).set_body_json(body);
-        let height = json!({"result": {"blocks": 1}, "error": null, "id": "height"});
+        let chain = json!({"blocks": 1, "initialblockdownload": false});
+        let height = json!({"result": chain, "error": null, "id": "height"});
+        let info = json!({"result": {"loaded": true}, "error": null, "id": "info"});
         let warming = json!({"code": -28, "message": "Loading block index..."});
         for (response, expected) in [
             (answer(json!(["a", "b"])), "can't be read"),
             (answer(json!(null)), "can't be read"),
             (answer(json!({"size": 5, "bytes": 1000})), "entries that"),
-            (ok(json!([height])), "can't be read"),
+            (answer_while(true, true, json!({})), "still syncing"),
+            (answer_while(false, false, json!({})), "still loading"),
+            (ok(json!([height, info])), "can't be read"),
             (ok(json!([height, height])), "can't be read"),
             (ok(json!({"result": {}, "id": "mempool"})), "can't be read"),
             (
@@ -335,7 +369,7 @@ mod tests {
                 "can't be read",
             ),
             (
-                ok(json!([height, {"result": null, "error": warming, "id": "mempool"}])),
+                ok(json!([height, info, {"result": null, "error": warming, "id": "mempool"}])),
                 "answered with an error",
             ),
             (ResponseTemplate::new(500), "answered with an error"),

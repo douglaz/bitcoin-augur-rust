@@ -346,7 +346,8 @@ curl http://localhost:8080/health
 ```
 
 The answer is a `503` error with the reason in `message` when the fees can't be trusted: before the first successful
-mempool collection, and when none has succeeded for three collection intervals, or 90 seconds if that is longer.
+mempool collection, and when none has succeeded for three collection intervals, or 90 seconds if that is longer. A
+collection fails while the node is still syncing or loading its saved mempool, because its fees would be too low.
 
 #### Access
 

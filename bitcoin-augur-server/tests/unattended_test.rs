@@ -73,7 +73,12 @@ impl Server {
 
 fn mempool(entries: Value) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(json!([
-        {"result": {"blocks": 850_000}, "error": null, "id": "height"},
+        {
+            "result": {"blocks": 850_000, "initialblockdownload": false},
+            "error": null,
+            "id": "height"
+        },
+        {"result": {"loaded": true}, "error": null, "id": "info"},
         {"result": entries, "error": null, "id": "mempool"},
     ]))
 }
