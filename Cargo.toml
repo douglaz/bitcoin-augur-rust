@@ -7,8 +7,8 @@ version = "0.1.0"
 authors = ["Bitcoin Augur Contributors"]
 edition = "2021"
 license = "Apache-2.0"
-repository = "https://github.com/block/bitcoin-augur-rust"
-homepage = "https://github.com/block/bitcoin-augur-rust"
+repository = "https://github.com/douglaz/bitcoin-augur-rust"
+homepage = "https://github.com/douglaz/bitcoin-augur-rust"
 
 [workspace.dependencies]
 # Core dependencies

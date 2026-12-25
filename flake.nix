@@ -12,7 +12,7 @@
     nixpkgs-checks.url = "github:NixOS/nixpkgs/nixos-unstable";
   };
 
-  outputs = { self, nixpkgs, rust-overlay, flake-utils, nixpkgs-checks, ... }:
+  outputs = { nixpkgs, rust-overlay, flake-utils, nixpkgs-checks, ... }:
     flake-utils.lib.eachDefaultSystem (system:
       let
         pkgs = import nixpkgs {
@@ -128,12 +128,13 @@
             
             doCheck = false; # Tests don't work well with static linking
             
-            # Verify the binary is statically linked
+            # A static binary has no program interpreter.
             postInstall = ''
-              echo "Checking if binary is statically linked..."
-              file $out/bin/bitcoin-augur-server || true
-              # Strip the binary to reduce size
-              ${pkgs.binutils}/bin/strip $out/bin/bitcoin-augur-server || true
+              headers=$(${pkgs.binutils}/bin/readelf --program-headers $out/bin/bitcoin-augur-server)
+              if grep INTERP <<< "$headers"; then
+                echo "The binary is not static"
+                exit 1
+              fi
             '';
           };
           
@@ -192,8 +193,8 @@
                 "org.opencontainers.image.title" = "Bitcoin Augur Server";
                 "org.opencontainers.image.description" = "Statistical Bitcoin fee estimation service";
                 "org.opencontainers.image.vendor" = "Bitcoin Augur";
-                "org.opencontainers.image.source" = "https://github.com/${self.owner or "bitcoin-augur"}/${self.repo or "bitcoin-augur-rust"}";
-                "org.opencontainers.image.documentation" = "https://github.com/${self.owner or "bitcoin-augur"}/${self.repo or "bitcoin-augur-rust"}#readme";
+                "org.opencontainers.image.source" = "https://github.com/douglaz/bitcoin-augur-rust";
+                "org.opencontainers.image.documentation" = "https://github.com/douglaz/bitcoin-augur-rust#readme";
               };
               Healthcheck = {
                 Test = [ "CMD" "${pkgs.curl}/bin/curl" "-f" "http://localhost:8080/health" ];
