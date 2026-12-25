@@ -8,4 +8,8 @@ After changing `scenarios.rs`, run `regenerate.sh` in the dev shell. It download
 Central, checks their pinned SHA-256, and runs `Reference.java`. `regenerate.sh --check` compares a
 fresh run with the committed file and changes nothing.
 
+`withheld.tsv` marks the quotes that this library withholds on purpose: no fee rate is high enough at
+the inflow of the last 30 minutes, and Block still quotes. The program in `formal/` makes the list, not
+this library: `augur withheld SCENARIOS`, with the file that `formal/README.md` shows how to write.
+
 Custom targets stop at 144 blocks because this library refuses longer ones.
