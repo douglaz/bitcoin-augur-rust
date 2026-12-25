@@ -15,7 +15,8 @@ pub(crate) fn create_fee_rate_buckets(transactions: &[MempoolTransaction]) -> BT
         if fee_rate > 0.0 {
             // Kotlin's `round` takes ties to the even neighbour.
             let bucket = (fee_rate.ln() * 100.0).round_ties_even() as i32;
-            *buckets.entry(bucket.min(BUCKET_MAX)).or_insert(0) += transaction.weight;
+            let weight: &mut u64 = buckets.entry(bucket.min(BUCKET_MAX)).or_default();
+            *weight = weight.saturating_add(transaction.weight);
         }
     }
     buckets

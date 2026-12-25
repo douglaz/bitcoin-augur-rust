@@ -89,9 +89,11 @@ impl MempoolSnapshot {
         }
     }
 
-    /// Returns the total weight across all buckets.
+    /// Returns the total weight across all buckets, or `u64::MAX` if it is higher.
     pub fn total_weight(&self) -> u64 {
-        self.bucketed_weights.values().sum()
+        self.bucketed_weights
+            .values()
+            .fold(0, |sum, weight| sum.saturating_add(*weight))
     }
 
     /// Returns the number of fee rate buckets.
