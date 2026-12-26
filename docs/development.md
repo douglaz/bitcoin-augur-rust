@@ -51,6 +51,7 @@ nix shell nixpkgs#cargo-mutants -c nix develop -c cargo mutants -j 4
 [`release.yml`](../.github/workflows/release.yml) then runs all checks again, builds and tests the binary and the image, and only after that
 pushes the image and creates the release. It publishes nothing when the tag is not the version, the commit is not on master or a
 check fails.
-When publishing itself fails half-way, run the failed job again. A version that has a release is never published again.
+When publishing itself fails half-way, run the failed job again. If a draft of the release is left, delete it. A version that has a
+release is never published again, and neither is one older than the newest release.
 
 `nix build .#bitcoin-augur-server --rebuild` builds the binary a second time and fails if it is not the same.

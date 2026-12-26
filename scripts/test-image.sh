@@ -32,7 +32,7 @@ within_30_seconds() {
   done
 }
 healthy() { [ "$(docker inspect --format '{{.State.Health.Status}}' "$name")" = healthy ]; }
-quotes() { curl --silent --fail "$url/fees" | grep "$1" > /dev/null; }
+quotes() { curl --silent --fail --max-time 10 "$url/fees" | grep "$1" > /dev/null; }
 
 stop() {
   docker stop -t 10 "$name" > /dev/null
@@ -51,7 +51,7 @@ files=$(docker export "$name" | tar -t | grep -Ev '/$|^\.dockerenv$|^dev/|^etc/(
 [ "$files" = bin/bitcoin-augur-server ] || fail "the image holds other files than the server: ${files//$'\n'/ }"
 
 within_30_seconds healthy
-curl --silent --show-error --fail "$url/health" && echo
+curl --silent --show-error --fail --max-time 10 --write-out '\n' "$url/health"
 within_30_seconds quotes '"fee_rate"'
 stop
 
@@ -59,7 +59,7 @@ docker rm "$name" > /dev/null
 # This server has no node, so its quotes can only come from the volume.
 start --data-dir mempool_data_test --init-from-store --rpc-url http://127.0.0.1:9 --rpc-username nobody
 within_30_seconds quotes '"fee_rate".*"stale":true'
-health=$(curl --silent --output /dev/null --write-out '%{http_code}' "$url/health")
+health=$(curl --silent --max-time 10 --output /dev/null --write-out '%{http_code}' "$url/health")
 [ "$health" = 503 ] || fail "/health answers $health without a node"
 stop
 echo "$image passed"

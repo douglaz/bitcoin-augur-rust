@@ -10,4 +10,4 @@ echo "$version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || { echo "Can't release ve
 git merge-base --is-ancestor HEAD origin/master || { echo "This commit is not on master" >&2; exit 1; }
 notes=$(awk -v heading="## $version" '/^## / { found = $0 == heading; next } found' CHANGELOG.md)
 [ -n "$notes" ] || { echo "CHANGELOG.md has no entry '## $version'" >&2; exit 1; }
-echo "$notes"
+printf '%s\n' "$notes"
