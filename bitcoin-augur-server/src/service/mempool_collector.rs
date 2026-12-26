@@ -7,7 +7,7 @@ use tokio::task::{spawn_blocking, JoinError};
 use tokio::time::{interval, Duration, Instant, MissedTickBehavior};
 use tracing::{error, info};
 
-use crate::bitcoin::{BitcoinClient, BitcoinRpc, RpcError};
+use crate::bitcoin::{BitcoinClient, RpcError};
 use crate::persistence::{compact, PersistenceError, SnapshotStore};
 
 /// The estimator looks at the last 24 hours.
@@ -30,6 +30,13 @@ pub enum CollectorError {
 
     #[error(transparent)]
     EstimationError(#[from] AugurError),
+
+    /// Fees from the snapshots of two networks would look right and be wrong.
+    #[error(
+        "The node is on the network {node}, but the data folder belongs to {folder}. \
+         Use another folder for this node (--data-dir)"
+    )]
+    OtherNetwork { node: String, folder: String },
 
     #[error("Too many calculations at once")]
     Busy,
@@ -97,6 +104,10 @@ impl MempoolCollector {
         };
         let failure = match &e {
             CollectorError::RpcError(e) => e.public_reason(),
+            CollectorError::OtherNetwork { .. } => {
+                "the Bitcoin node is on another network than the stored snapshots"
+            }
+            CollectorError::PersistenceError(_) => "the data folder can't be read",
             _ => "internal error",
         };
         // The alternate format also shows causes, such as a refused connection.
@@ -108,12 +119,21 @@ impl MempoolCollector {
     }
 
     async fn try_collect(self: &Arc<Self>) -> Result<(), CollectorError> {
-        let (height, transactions) = self.bitcoin_client.get_height_and_mempool().await?;
+        let mempool = self.bitcoin_client.get_mempool().await?;
         let this = self.clone();
         spawn_blocking(move || {
-            let snapshot =
-                MempoolSnapshot::from_transactions(transactions, height, Timestamp::now());
-            this.record(snapshot)
+            let folder = this.snapshot_store.chain(&mempool.chain)?;
+            if folder != mempool.chain {
+                return Err(CollectorError::OtherNetwork {
+                    node: mempool.chain,
+                    folder: folder.to_string(),
+                });
+            }
+            this.record(MempoolSnapshot::from_transactions(
+                mempool.transactions,
+                mempool.height,
+                Timestamp::now(),
+            ))
         })
         .await?
     }
@@ -255,14 +275,13 @@ impl MempoolCollector {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bitcoin::MockBitcoinClient;
     use jiff::SignedDuration;
     use tempfile::TempDir;
 
     fn collector() -> (Arc<MempoolCollector>, TempDir) {
         let dir = TempDir::new().unwrap();
         let collector = MempoolCollector::new(
-            BitcoinClient::Mock(MockBitcoinClient::new()),
+            BitcoinClient::Mock,
             SnapshotStore::new(dir.path()).unwrap(),
             FeeEstimator::new(),
             Duration::from_secs(30),

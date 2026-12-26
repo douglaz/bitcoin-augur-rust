@@ -150,6 +150,15 @@ fn a_transaction_without_a_fee_or_a_weight_is_not_counted() {
     assert_eq!(snapshot.bucket_count(), 0);
 }
 
+#[test]
+fn weights_beyond_any_mempool_do_not_overflow() {
+    let transactions = vec![MempoolTransaction::new(u64::MAX, u64::MAX); 2];
+    let mut snapshot = MempoolSnapshot::from_transactions(transactions, 900_000, start());
+    assert_eq!(snapshot.total_weight(), u64::MAX);
+    snapshot.bucketed_weights.insert(0, 1);
+    assert_eq!(snapshot.total_weight(), u64::MAX);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(100))]
 

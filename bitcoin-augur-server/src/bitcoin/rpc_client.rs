@@ -1,5 +1,6 @@
+use super::Mempool;
 use bitcoin_augur::MempoolTransaction;
-use reqwest::{Client, StatusCode};
+use reqwest::{redirect::Policy, Client, StatusCode};
 use serde::Deserialize;
 use serde_json::{json, value::RawValue};
 use std::collections::HashMap;
@@ -125,6 +126,7 @@ struct RpcErrorResponse {
 
 #[derive(Deserialize)]
 struct BlockchainInfo {
+    chain: String,
     blocks: u32,
     initialblockdownload: bool,
 }
@@ -161,6 +163,10 @@ impl BitcoinRpcClient {
     /// Creates a new Bitcoin RPC client
     pub fn new(config: BitcoinRpcConfig) -> Result<Self, RpcError> {
         let client = Client::builder()
+            // Proxy settings in the environment would send the login to the proxy.
+            .no_proxy()
+            // A node never redirects, and the login could follow to an address without TLS.
+            .redirect(Policy::none())
             .connect_timeout(config.connect_timeout)
             .timeout(config.timeout)
             .build()?;
@@ -185,8 +191,8 @@ impl BitcoinRpcClient {
         }
     }
 
-    /// Gets current blockchain height and all mempool transactions
-    pub async fn get_height_and_mempool(&self) -> Result<(u32, Vec<MempoolTransaction>), RpcError> {
+    /// Gets the network, the current block height and all mempool transactions
+    pub async fn get_mempool(&self) -> Result<Mempool, RpcError> {
         debug!("Fetching blockchain height and mempool data");
 
         let (username, password) = self.credentials().await?;
@@ -209,17 +215,18 @@ impl BitcoinRpcClient {
         let body = response.bytes().await?;
 
         // A full mempool takes seconds to parse, which would hold up HTTP requests.
-        let parsed = tokio::task::spawn_blocking(move || parse_height_and_mempool(&body)).await;
-        let (height, transactions) = parsed.map_err(|_| RpcError::MissingResult("mempool"))??;
+        let parsed = tokio::task::spawn_blocking(move || parse_mempool(&body)).await;
+        let mempool = parsed.map_err(|_| RpcError::MissingResult("mempool"))??;
         info!(
             "Fetched {count} mempool transactions at height {height}",
-            count = transactions.len()
+            count = mempool.transactions.len(),
+            height = mempool.height
         );
-        Ok((height, transactions))
+        Ok(mempool)
     }
 }
 
-fn parse_height_and_mempool(body: &[u8]) -> Result<(u32, Vec<MempoolTransaction>), RpcError> {
+fn parse_mempool(body: &[u8]) -> Result<Mempool, RpcError> {
     let mut responses: Vec<RpcResponse> = serde_json::from_slice(body)?;
     let mut result = |id: &'static str| {
         let position = responses
@@ -251,7 +258,11 @@ fn parse_height_and_mempool(body: &[u8]) -> Result<(u32, Vec<MempoolTransaction>
         .collect();
     // Fees from a part of the mempool would look right and be too low.
     match entries.len() - transactions.len() {
-        0 => Ok((info.blocks, transactions)),
+        0 => Ok(Mempool {
+            chain: info.chain,
+            height: info.blocks,
+            transactions,
+        }),
         unreadable => Err(RpcError::UnreadableEntries {
             unreadable,
             total: entries.len(),
@@ -289,7 +300,7 @@ mod tests {
     }
 
     fn answer_while(syncing: bool, loaded: bool, mempool: Value) -> ResponseTemplate {
-        let chain = json!({"blocks": 850_000, "initialblockdownload": syncing});
+        let chain = json!({"chain": "main", "blocks": 850_000, "initialblockdownload": syncing});
         ResponseTemplate::new(200).set_body_json(json!([
             {"result": chain, "error": null, "id": "height"},
             {"result": {"loaded": loaded}, "error": null, "id": "info"},
@@ -298,7 +309,7 @@ mod tests {
     }
 
     /// What the client makes of an answer.
-    async fn fetch(response: ResponseTemplate) -> Result<(u32, Vec<MempoolTransaction>), RpcError> {
+    async fn fetch(response: ResponseTemplate) -> Result<Mempool, RpcError> {
         let node = MockServer::start().await;
         Mock::given(method("POST"))
             .and(header("authorization", "Basic dGVzdDpwYXNz"))
@@ -306,9 +317,7 @@ mod tests {
             .respond_with(response)
             .mount(&node)
             .await;
-        client(node.uri(), password())
-            .get_height_and_mempool()
-            .await
+        client(node.uri(), password()).get_mempool().await
     }
 
     #[tokio::test]
@@ -319,15 +328,18 @@ mod tests {
             "b": {"vsize": 150, "fees": {"base": 0.00000116}},
             "free": {"weight": 400, "fees": {"base": 0.0}},
         });
-        let (height, mut transactions) = fetch(answer(mempool)).await.unwrap();
-        transactions.sort_by_key(|t| t.weight);
-        assert_eq!(height, 850_000);
-        let expected = [(400, 0), (600, 116), (1000, 1000)];
-        assert_eq!(
-            transactions,
-            expected.map(|(weight, fee)| MempoolTransaction::new(weight, fee))
-        );
-        assert_eq!(fetch(answer(json!({}))).await.unwrap(), (850_000, vec![]));
+        let expected = |transactions: &[(u64, u64)]| Mempool {
+            chain: "main".to_string(),
+            height: 850_000,
+            transactions: transactions
+                .iter()
+                .map(|&(weight, fee)| MempoolTransaction::new(weight, fee))
+                .collect(),
+        };
+        let mut read = fetch(answer(mempool)).await.unwrap();
+        read.transactions.sort_by_key(|t| t.weight);
+        assert_eq!(read, expected(&[(400, 0), (600, 116), (1000, 1000)]));
+        assert_eq!(fetch(answer(json!({}))).await.unwrap(), expected(&[]));
     }
 
     #[tokio::test]
@@ -351,7 +363,7 @@ mod tests {
     #[tokio::test]
     async fn answers_without_a_mempool_listing_are_failures() {
         let ok = |body: Value| ResponseTemplate::new(200).set_body_json(body);
-        let chain = json!({"blocks": 1, "initialblockdownload": false});
+        let chain = json!({"chain": "main", "blocks": 1, "initialblockdownload": false});
         let height = json!({"result": chain, "error": null, "id": "height"});
         let info = json!({"result": {"loaded": true}, "error": null, "id": "info"});
         let warming = json!({"code": -28, "message": "Loading block index..."});
@@ -373,6 +385,10 @@ mod tests {
                 "answered with an error",
             ),
             (ResponseTemplate::new(500), "answered with an error"),
+            (
+                ResponseTemplate::new(307).insert_header("location", "/elsewhere"),
+                "answered with an error",
+            ),
             (ResponseTemplate::new(401), "refused the credentials"),
             (
                 answer(json!({})).set_delay(Duration::from_secs(60)),
@@ -388,7 +404,7 @@ mod tests {
     async fn a_node_that_cannot_be_reached_is_a_failure() {
         let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr());
         let gone = client(format!("http://{}", port.unwrap()), password());
-        let result = gone.get_height_and_mempool().await;
+        let result = gone.get_mempool().await;
         let reason = result.unwrap_err().public_reason();
         assert_eq!(reason, "the Bitcoin node can't be reached");
     }
@@ -408,15 +424,15 @@ mod tests {
         let path = dir.path().join(".cookie");
         let client = client(node.uri(), RpcAuth::CookieFile(path.clone()));
 
-        let missing = client.get_height_and_mempool().await.unwrap_err();
+        let missing = client.get_mempool().await.unwrap_err();
         assert!(matches!(missing, RpcError::CookieFile { .. }));
         std::fs::write(&path, "a:1\n").unwrap();
-        assert!(client.get_height_and_mempool().await.is_ok());
+        assert!(client.get_mempool().await.is_ok());
         std::fs::write(&path, "a:2").unwrap();
-        let second = client.get_height_and_mempool().await.unwrap_err();
+        let second = client.get_mempool().await.unwrap_err();
         assert_eq!(second.to_string(), "HTTP status 503 Service Unavailable");
         std::fs::write(&path, "secret").unwrap();
-        let broken = client.get_height_and_mempool().await.unwrap_err();
+        let broken = client.get_mempool().await.unwrap_err();
         assert!(!format!("{:#}", anyhow::Error::from(broken)).contains("secret"));
     }
 }

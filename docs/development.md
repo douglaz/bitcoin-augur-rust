@@ -16,6 +16,8 @@ cargo deny check
 formal/check.sh                      # the proofs, and the model against the recorded answers
 nix build .#bitcoin-augur-server     # fails unless the binary is static
 ./result/bin/bitcoin-augur-server --version
+nix build .#docker -o result-image   # the container image
+scripts/test-image.sh result-image   # needs docker: runs it locked down, and fails if it holds more than the server
 ```
 
 ## What the tests compare with
@@ -37,3 +39,19 @@ nix shell nixpkgs#cargo-mutants -c nix develop -c cargo mutants -j 4
 ## Speed
 
 `cargo bench` measures the library. There are no recorded results to compare with.
+
+## A release
+
+1. Set the new version in `Cargo.toml`, `README.md` and `docs/container.md`. `cargo check` puts it in `Cargo.lock`. Add its entry
+   to `CHANGELOG.md`, with a heading such as `## 0.1.1`. The entry becomes the release notes, where GitHub keeps line breaks and
+   has no folder, so write each paragraph in one line and links in full.
+2. Merge that to master and wait until its checks pass.
+3. Push the tag, `v` and the version, on that commit. This publishes.
+
+[`release.yml`](../.github/workflows/release.yml) then runs all checks again, builds and tests the binary and the image, and only after that
+pushes the image and creates the release. It publishes nothing when the tag is not the version, the commit is not on master or a
+check fails.
+When publishing itself fails half-way, run the failed job again. If a draft of the release is left, delete it. A version that has a
+release is never published again, and neither is one older than the newest release.
+
+`nix build .#bitcoin-augur-server --rebuild` builds the binary a second time and fails if it is not the same.

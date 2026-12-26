@@ -4,7 +4,7 @@ mod common;
 
 use axum::http::StatusCode;
 use bitcoin_augur::{FeeEstimator, MempoolSnapshot};
-use bitcoin_augur_server::bitcoin::{BitcoinClient, MockBitcoinClient};
+use bitcoin_augur_server::bitcoin::BitcoinClient;
 use bitcoin_augur_server::persistence::SnapshotStore;
 use bitcoin_augur_server::server::create_app;
 use bitcoin_augur_server::service::MempoolCollector;
@@ -37,7 +37,7 @@ impl Server {
         let store = SnapshotStore::new(data.path())?;
         let target = store_history(&store, id, end)?;
         let collector = Arc::new(MempoolCollector::new(
-            BitcoinClient::Mock(MockBitcoinClient::new()),
+            BitcoinClient::Mock,
             SnapshotStore::new(data.path())?,
             FeeEstimator::new().with_min_fee_rate(floor)?,
             Duration::from_secs(30),

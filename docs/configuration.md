@@ -47,7 +47,17 @@ server refuses such a value and names the setting.
 ## Settings that stop the start
 
 The server does not start with a setting it can't use. The error names the setting. Examples are an unknown key in the
-file, a named file that is missing, an interval or a time limit of 0, and a negative number of days.
+file, a named file that is missing, an interval or a time limit of 0, an interval of 30 minutes or more, with which there would
+never be a quote, and a negative number of days.
+
+## The data folder
+
+`persistence.data_directory` belongs to the network of the first node that was used with it, which is named in its file `chain`.
+With a node on another network, such as signet in place of the main one, nothing is collected and `/health` says why: fees from
+two networks would be wrong. Give each network a folder of its own.
+
+A folder from before version 0.1.0 has no such file and goes to the first node, so start with the node that it came from. All
+signets count as the same network.
 
 ## Credentials
 
@@ -59,8 +69,15 @@ Without any credentials the cookie file of a local node is used, `~/.bitcoin/.co
 with a node elsewhere the server does not start until credentials are set. The server reads a cookie file again for every
 collection, so the node may restart and the file may be missing at first.
 
+The server asks the node directly. It ignores proxy settings such as `HTTP_PROXY`, because the login would go to the proxy.
+
 Other users of the machine can see flags. Prefer the environment or a file for the password. Credentials in the URL are
 refused.
+
+## Health check
+
+`bitcoin-augur-server --health-check` asks the running server for its health and exits, with status 0 only when the fees can
+be trusted. It uses the host and port of its own flags, environment and file, so give it the same ones as the server.
 
 ## Time limits
 

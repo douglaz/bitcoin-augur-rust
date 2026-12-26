@@ -1,9 +1,40 @@
 //! Bitcoin Core RPC client module for fetching mempool data
 
-mod mock_client;
 mod rpc_client;
-mod traits;
 
-pub use mock_client::MockBitcoinClient;
+use bitcoin_augur::MempoolTransaction;
+
 pub use rpc_client::{BitcoinRpcClient, BitcoinRpcConfig, RpcAuth, RpcError};
-pub use traits::{BitcoinClient, BitcoinRpc};
+
+/// What a node says about its mempool
+#[derive(Debug, PartialEq)]
+pub struct Mempool {
+    /// The network, such as `main` or `signet`
+    pub chain: String,
+    pub height: u32,
+    pub transactions: Vec<MempoolTransaction>,
+}
+
+/// Where the mempool comes from
+pub enum BitcoinClient {
+    Real(BitcoinRpcClient),
+    /// The invented data of test mode
+    Mock,
+}
+
+impl BitcoinClient {
+    /// Gets the network, the current block height and all mempool transactions.
+    pub async fn get_mempool(&self) -> Result<Mempool, RpcError> {
+        match self {
+            Self::Real(client) => client.get_mempool().await,
+            Self::Mock => Ok(Mempool {
+                chain: "test mode".to_string(),
+                height: 850_000,
+                // 4, 8 and 12 sat/vB
+                transactions: [2000, 4000, 6000]
+                    .map(|fee| MempoolTransaction::new(2000, fee))
+                    .into(),
+            }),
+        }
+    }
+}

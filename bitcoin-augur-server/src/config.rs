@@ -49,18 +49,15 @@ impl AppConfig {
     /// Takes each setting from its flag, else its environment variable, else the configuration
     /// file, else the default. `env` looks up an environment variable.
     pub fn load(cli: &Cli, env: &dyn Fn(&str) -> Option<OsString>) -> Result<Self> {
-        let sources = Sources {
-            flags: cli.settings(),
-            env,
-            file: read_files(cli, env)?,
-        };
-        sources.refuse_unknown_keys()?;
-
+        let sources = Sources::new(cli, env)?;
+        let (host, port) = sources.address()?;
         let rpc_url = sources.rpc_url()?;
         let interval_ms = sources.get("collector.interval_ms", 30_000)?;
+        // Quotes need two snapshots within 30 minutes.
         ensure!(
-            interval_ms > 0,
-            "The collection interval (--interval-secs, collector.interval_ms) must be above 0"
+            (1..30 * 60 * 1000).contains(&interval_ms),
+            "The collection interval (--interval-secs, collector.interval_ms) must be above 0 and \
+             below 30 minutes"
         );
         let cleanup_days = sources.get("persistence.cleanup_days", 30)?;
         ensure!(
@@ -79,8 +76,8 @@ impl AppConfig {
         sources.get("test_mode.use_mock_data", false)?;
 
         Ok(Self {
-            host: sources.get("server.host", "0.0.0.0".to_string())?,
-            port: sources.get("server.port", 8080)?,
+            host,
+            port,
             bitcoin_rpc: BitcoinRpcConfig {
                 auth: sources.rpc_auth(&rpc_url)?,
                 url: rpc_url.into(),
@@ -100,6 +97,11 @@ impl AppConfig {
             )?,
         })
     }
+}
+
+/// Host and port of the server from the same places, without a look at the other settings.
+pub fn load_address(cli: &Cli, env: &dyn Fn(&str) -> Option<OsString>) -> Result<(String, u16)> {
+    Sources::new(cli, env)?.address()
 }
 
 /// Reads the named configuration file, or the default ones.
@@ -151,7 +153,22 @@ struct Sources<'a> {
     file: Config,
 }
 
-impl Sources<'_> {
+impl<'a> Sources<'a> {
+    fn new(cli: &Cli, env: &'a dyn Fn(&str) -> Option<OsString>) -> Result<Self> {
+        let sources = Self {
+            flags: cli.settings(),
+            env,
+            file: read_files(cli, env)?,
+        };
+        sources.refuse_unknown_keys()?;
+        Ok(sources)
+    }
+
+    fn address(&self) -> Result<(String, u16)> {
+        let host = self.get("server.host", "0.0.0.0".to_string())?;
+        Ok((host, self.get("server.port", 8080)?))
+    }
+
     fn flag(&self, key: &str) -> Result<Option<String>> {
         let flag = self.flags.iter().find(|(name, _)| *name == key);
         Ok(flag.and_then(|(_, value)| value.clone()))
@@ -193,7 +210,10 @@ impl Sources<'_> {
     fn get<T: FromStr<Err: Display>>(&self, key: &str, default: T) -> Result<T> {
         let value = match self.flag(key)? {
             Some(value) => Some(value),
-            None => self.env(key)?.or(self.file(key)?),
+            None => match self.env(key)? {
+                Some(value) => Some(value),
+                None => self.file(key)?,
+            },
         };
         let Some(value) = value else {
             return Ok(default);
@@ -218,11 +238,14 @@ impl Sources<'_> {
 
     fn refuse_unknown_keys(&self) -> Result<()> {
         let known = |key: &str| self.flags.iter().any(|(name, _)| *name == key);
+        // Without a space after the colon, the value is a part of the key and may be a password.
+        let shown = |key: &str| key.split(':').next().unwrap_or_default().to_string();
         for (section, value) in self.file.cache.clone().into_table()? {
             let prefix = format!("{section}.");
             ensure!(
                 self.flags.iter().any(|(name, _)| name.starts_with(&prefix)),
-                "Unknown key in the configuration file: {section}"
+                "Unknown key in the configuration file: {key}",
+                key = shown(&section)
             );
             if value.kind == ValueKind::Nil {
                 continue;
@@ -231,7 +254,11 @@ impl Sources<'_> {
                 .into_table()
                 .map_err(|_| anyhow!("{section} in the configuration file must hold keys"))?;
             for key in keys.keys().map(|key| format!("{prefix}{key}")) {
-                ensure!(known(&key), "Unknown key in the configuration file: {key}");
+                ensure!(
+                    known(&key),
+                    "Unknown key in the configuration file: {key}",
+                    key = shown(&key)
+                );
             }
         }
         Ok(())
@@ -413,6 +440,8 @@ mod tests {
         assert_eq!(interval(&[], &[], yaml), 1500);
         assert_eq!(interval(&[], &env, yaml), 2500);
         assert_eq!(interval(&["--interval-secs", "3"], &env, yaml), 3000);
+        // A value that is not used can't stop the start.
+        assert_eq!(interval(&[], &env, "collector: {interval_ms: [1]}"), 2500);
     }
 
     #[test]
@@ -477,6 +506,7 @@ mod tests {
     fn bad_settings_are_refused_by_name() {
         for (yaml, expected) in [
             ("collector: {interval_ms: 0}", "collector.interval_ms"),
+            ("collector: {interval_ms: 1800000}", "below 30 minutes"),
             (
                 "persistence: {cleanup_days: -1}",
                 "must not be negative, was -1",
@@ -566,6 +596,15 @@ mod tests {
 
         let in_url = "bitcoin_rpc: {url: 'http://u:hunter2@localhost:8332'}";
         assert!(!error(&[], &[], in_url).contains("hunter2"));
+
+        // Without the space, YAML reads the password as a part of the key.
+        for typo in ["bitcoin_rpc: {password:hunter2}", "{password:hunter2}"] {
+            let error = error(&[], &[], typo);
+            assert!(
+                error.contains("password") && !error.contains("hunter2"),
+                "{error}"
+            );
+        }
 
         let dir = TempDir::new().unwrap();
         for name in ["c.toml", "c.json", "c.json5", "c.ron", "c.ini", "c.yaml"] {

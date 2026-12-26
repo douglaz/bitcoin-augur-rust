@@ -87,6 +87,11 @@ pub struct Cli {
     /// Path to configuration file [default: augur.toml, augur.yaml and augur.json, if they exist]
     #[arg(short, long)]
     pub config: Option<String>,
+
+    /// Ask the server that runs with the same host and port for its health, and exit. The status
+    /// is 0 only when its fees can be trusted.
+    #[arg(long)]
+    pub health_check: bool,
 }
 
 impl Cli {

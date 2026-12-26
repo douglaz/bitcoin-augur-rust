@@ -50,7 +50,11 @@ answer is a `503` error; try again.
 
 - before the first successful collection;
 - when none has succeeded for three collection intervals, or for 90 seconds if that is longer. A collection also fails while the
-  node is still syncing or loading its saved mempool, because its fees would be too low.
+  node is still syncing or loading its saved mempool, because its fees would be too low, and when the node is on another network
+  than the stored snapshots.
+
+The server can't see that a mempool is thinner than those of other nodes. After hours without a connection, or a start without its
+saved mempool, a node only knows what has arrived since. Its fees are then too low until the mempool has filled up again.
 
 ## Errors
 
@@ -67,6 +71,11 @@ answer is a `503` error; try again.
 
 A value that is not a number, or a missing one, gets a `400` with plain text. An unknown path gets a `404` without a body.
 Messages never hold addresses, paths or credentials.
+
+## Connections
+
+The server speaks HTTP/1.1. It serves 400 connections at once, and more have to wait. It closes a connection on which no complete
+request has come for 30 seconds. Put a web server that keeps answers for a while in front of it when more clients come.
 
 ## Access
 

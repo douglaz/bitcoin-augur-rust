@@ -4,13 +4,16 @@ use axum::http::{Request, StatusCode};
 use bitcoin_augur::{FeeEstimator, MempoolSnapshot};
 use bitcoin_augur_server::bitcoin::{BitcoinClient, BitcoinRpcClient, BitcoinRpcConfig, RpcAuth};
 use bitcoin_augur_server::persistence::SnapshotStore;
-use bitcoin_augur_server::server::create_app;
+use bitcoin_augur_server::server::{create_app, run_server, MAX_CONNECTIONS};
 use bitcoin_augur_server::service::MempoolCollector;
 use jiff::Timestamp;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::time::Instant;
 use tower::ServiceExt;
 use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
 
@@ -72,9 +75,13 @@ impl Server {
 }
 
 fn mempool(entries: Value) -> ResponseTemplate {
+    mempool_on("main", entries)
+}
+
+fn mempool_on(chain: &str, entries: Value) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(json!([
         {
-            "result": {"blocks": 850_000, "initialblockdownload": false},
+            "result": {"chain": chain, "blocks": 850_000, "initialblockdownload": false},
             "error": null,
             "id": "height"
         },
@@ -108,6 +115,7 @@ async fn health_and_fees_tell_when_collections_fail() -> anyhow::Result<()> {
             (good.clone().set_delay(Duration::from_secs(60)), "in time"),
             (ResponseTemplate::new(401), "refused the credentials"),
             (mempool(json!({"a": {}})), "entries that can't be read"),
+            (mempool_on("signet", json!({})), "on another network"),
         ] {
             server.collect(&good).await;
             assert_eq!(server.get("/health").await?, (StatusCode::OK, json!("OK")));
@@ -135,6 +143,44 @@ async fn health_and_fees_tell_when_collections_fail() -> anyhow::Result<()> {
             assert_eq!(stale["mempool_update_time"], fresh["mempool_update_time"]);
             assert_eq!(server.get("/fees/target/6").await?.1["stale"], true);
         }
+    }
+    Ok(())
+}
+
+/// Clients that vanish or mean harm must not use up the open files of the process.
+#[tokio::test(start_paused = true)]
+async fn silent_clients_are_limited_and_closed() -> anyhow::Result<()> {
+    let server = Server::new(Duration::from_secs(30)).await?;
+    let port = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port();
+    let app = create_app(server.collector.clone());
+    tokio::spawn(run_server(app, "127.0.0.1", port, std::future::pending()));
+    let connect = || TcpStream::connect(("127.0.0.1", port));
+    while connect().await.is_err() {
+        tokio::task::yield_now().await;
+    }
+
+    let start = Instant::now();
+    let mut silent = Vec::new();
+    for i in 0..MAX_CONNECTIONS {
+        let mut client = connect().await?;
+        if i % 2 == 0 {
+            client.write_all(b"GET /health HTTP/1.1\r\n").await?;
+        }
+        silent.push(client);
+    }
+    let mut late = connect().await?;
+    late.write_all(b"GET /health HTTP/1.0\r\n\r\n").await?;
+    let mut answer = String::new();
+    late.read_to_string(&mut answer).await?;
+    assert!(answer.starts_with("HTTP/1.0 503 "), "{answer}");
+    // It waited until the server closed a silent one. The clock of the test jumps ahead.
+    assert!(start.elapsed() >= Duration::from_secs(30));
+    for mut client in silent {
+        let mut rest = Vec::new();
+        let closed = client.read_to_end(&mut rest);
+        tokio::time::timeout(Duration::from_secs(1), closed).await??;
     }
     Ok(())
 }

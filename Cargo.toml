@@ -26,7 +26,9 @@ statrs = { version = "0.18", default-features = false }
 tokio = { version = "1.47", features = ["full"] }
 
 # HTTP and networking
-axum = { version = "0.8", features = ["macros"] }
+axum = "0.8"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["http1", "server-graceful", "service", "tokio"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["trace", "cors"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
@@ -36,7 +38,7 @@ config = { version = "0.14", features = ["yaml"] }
 
 # Logging
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # Testing
 proptest = "1.8"
