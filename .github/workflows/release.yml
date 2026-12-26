@@ -94,7 +94,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          [ "$(gh api "repos/$GH_REPO/commits/tags/$TAG" --jq .sha)" = "$(cat release/commit)" ]
+          [ "$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha)" = "$(cat release/commit)" ]
           # An earlier attempt may have left a draft.
           gh release list --exclude-drafts --limit 1000 --json tagName --jq '.[].tagName' > released
           if grep -Fx "$TAG" released; then exit 1; fi
