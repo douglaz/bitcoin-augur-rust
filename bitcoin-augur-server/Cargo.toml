@@ -35,7 +35,6 @@ reqwest = { workspace = true }
 # Serialization
 serde = { workspace = true }
 serde_json = { workspace = true }
-serde_yaml = { workspace = true }
 
 # Configuration
 config = { workspace = true }
@@ -57,10 +56,10 @@ thiserror = { workspace = true }
 # Time
 chrono = { workspace = true }
 
-# Encoding
-base64 = "0.22"
-
 [dev-dependencies]
+# Moving the clock in tests
+tokio = { workspace = true, features = ["test-util"] }
+
 # Mocking
 faux = "0.1"
 mockito = "1.7"

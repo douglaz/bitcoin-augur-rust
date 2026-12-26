@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use crate::{
     error::{AugurError, Result},
     fee_estimate::{BlockTarget, FeeEstimate, OrderedFloat},
-    internal::{calculate_inflows, FeeCalculator, SnapshotArray, BUCKET_MAX},
+    internal::{calculate_inflows, dense_buckets, FeeCalculator, BUCKET_MAX},
     MempoolSnapshot,
 };
 
@@ -183,19 +183,17 @@ impl FeeEstimator {
         };
         let calculator = custom_calculator.as_ref().unwrap_or(&self.calculator);
 
-        let mut snapshots: Vec<SnapshotArray> = snapshots
-            .iter()
-            .map(|snapshot| SnapshotArray::from_snapshot(snapshot, self.bucket_min))
-            .collect();
+        let mut snapshots: Vec<&MempoolSnapshot> = snapshots.iter().collect();
         snapshots.sort_by_key(|snapshot| snapshot.timestamp);
-        let Some(latest) = snapshots.last() else {
+        let Some(&latest) = snapshots.last() else {
             return Ok(FeeEstimate::empty(Utc::now()));
         };
 
+        let inflows = |window| calculate_inflows(&snapshots, window, self.bucket_min);
         let fee_rates = calculator.get_fee_estimates(
-            &latest.buckets,
-            calculate_inflows(&snapshots, self.short_term_window).as_ref(),
-            calculate_inflows(&snapshots, self.long_term_window).as_ref(),
+            &dense_buckets(latest, self.bucket_min),
+            inflows(self.short_term_window).as_ref(),
+            inflows(self.long_term_window).as_ref(),
         );
 
         let mut estimates = BTreeMap::new();

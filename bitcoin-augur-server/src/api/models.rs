@@ -12,6 +12,10 @@ pub struct FeeEstimateResponse {
 
     /// Map of block targets to their probability estimates
     pub estimates: BTreeMap<String, BlockTargetResponse>,
+
+    /// Present and true when no recent collection has succeeded, see `/health`
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stale: bool,
 }
 
 /// Block target with probability-based fee estimates
@@ -30,7 +34,7 @@ pub struct ProbabilityResponse {
 }
 
 /// Transform internal FeeEstimate to API response format
-pub fn transform_fee_estimate(estimate: FeeEstimate) -> FeeEstimateResponse {
+pub fn transform_fee_estimate(estimate: FeeEstimate, stale: bool) -> FeeEstimateResponse {
     let estimates = estimate
         .estimates
         .into_iter()
@@ -44,6 +48,7 @@ pub fn transform_fee_estimate(estimate: FeeEstimate) -> FeeEstimateResponse {
     FeeEstimateResponse {
         mempool_update_time: format_timestamp(estimate.timestamp),
         estimates,
+        stale,
     }
 }
 
@@ -77,15 +82,6 @@ fn format_timestamp(timestamp: DateTime<Utc>) -> String {
     timestamp.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
 }
 
-/// Create an empty response when no estimates are available
-#[allow(dead_code)]
-pub fn empty_response(timestamp: DateTime<Utc>) -> FeeEstimateResponse {
-    FeeEstimateResponse {
-        mempool_update_time: format_timestamp(timestamp),
-        estimates: BTreeMap::new(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,7 +108,7 @@ mod tests {
             timestamp: Utc::now(),
         };
 
-        let response = transform_fee_estimate(fee_estimate);
+        let response = transform_fee_estimate(fee_estimate, false);
 
         assert!(response.estimates.contains_key("6"));
         let target = &response.estimates["6"];
