@@ -4,6 +4,11 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0, a new min
 
 ## Unreleased
 
+- **The Bitcoin node no longer runs out of memory.** 0.1.0 asked for the details of the whole mempool every time. With a full mempool a
+  node could keep more than 200 MB for each of its RPC threads, 16 by default, until the system stopped it. Now the server asks for the
+  details of new transactions only, which is also faster. A node that limits this user with `rpcwhitelist` must now allow
+  `getmempoolentry` too.
+- `bitcoin_rpc.timeout_secs` limits all requests of a collection together.
 - Answers with fees name their `network`, such as `main` or `signet`, once the server knows it. A wallet can then refuse fees of
   another one.
 
