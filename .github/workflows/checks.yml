@@ -94,6 +94,8 @@ jobs:
         run: nix build .#bitcoin-augur-server -L
       - name: Run it
         run: ./result/bin/bitcoin-augur-server --version
+      - name: It does not make the memory of its node climb
+        run: nix develop .#node -c scripts/test-node-memory.py result/bin/bitcoin-augur-server
       - name: Build the image
         run: nix build .#docker -L -o result-image
       - name: Test the image, locked down as in production

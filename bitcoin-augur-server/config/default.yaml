@@ -14,7 +14,7 @@ bitcoin_rpc:
   password: ""
   cookie_file: ""
   connect_timeout_secs: 10
-  # Limit for a whole answer. A full mempool takes Bitcoin Core a while.
+  # Limit for a whole collection. The first one of a full mempool takes Bitcoin Core a while.
   timeout_secs: 120
 
 persistence:

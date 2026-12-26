@@ -2,13 +2,23 @@ use super::Mempool;
 use bitcoin_augur::MempoolTransaction;
 use reqwest::{redirect::Policy, Client, StatusCode};
 use serde::Deserialize;
-use serde_json::{json, value::RawValue};
-use std::collections::HashMap;
+use serde_json::{json, value::RawValue, Value};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use thiserror::Error;
+use tokio::sync::Mutex;
 use tracing::{debug, info};
+
+/// How many transactions one request asks for
+const ENTRIES_PER_REQUEST: usize = 1000;
+
+/// How often a collection lists the mempool at most. It does so again when a listed transaction is gone.
+const MAX_LISTINGS: usize = 5;
+
+/// Bitcoin Core's error for a transaction that is not in the mempool
+const NOT_IN_MEMPOOL: i32 = -5;
 
 /// Bitcoin RPC configuration
 #[derive(Debug, Clone)]
@@ -17,7 +27,7 @@ pub struct BitcoinRpcConfig {
     pub auth: RpcAuth,
     /// Limit for establishing the connection
     pub connect_timeout: Duration,
-    /// Limit for the whole request, until the last byte of the answer
+    /// Limit for a whole collection, until the last byte of the last answer
     pub timeout: Duration,
 }
 
@@ -67,8 +77,8 @@ pub enum RpcError {
     #[allow(clippy::enum_variant_names)]
     RpcError { code: i32, message: String },
 
-    #[error("Invalid response: no result for {0}")]
-    MissingResult(&'static str),
+    #[error("Invalid response: not one result for every call")]
+    MissingResult,
 
     #[error("The node is still syncing the block chain")]
     Syncing,
@@ -78,6 +88,9 @@ pub enum RpcError {
 
     #[error("{unreadable} of {total} mempool entries can't be read")]
     UnreadableEntries { unreadable: usize, total: usize },
+
+    #[error("{gone} transactions were gone after the last of {MAX_LISTINGS} mempool listings")]
+    ChangingMempool { gone: usize },
 }
 
 impl RpcError {
@@ -91,12 +104,13 @@ impl RpcError {
                 "the Bitcoin node refused the credentials"
             }
             Self::Status(_) | Self::RpcError { .. } => "the Bitcoin node answered with an error",
-            Self::JsonError(_) | Self::MissingResult(_) => {
+            Self::JsonError(_) | Self::MissingResult => {
                 "the Bitcoin node gave an answer that can't be read"
             }
             Self::Syncing => "the Bitcoin node is still syncing",
             Self::LoadingMempool => "the Bitcoin node is still loading its mempool",
             Self::UnreadableEntries { .. } => "the mempool has entries that can't be read",
+            Self::ChangingMempool { .. } => "the mempool changed during every attempt to read it",
         }
     }
 }
@@ -105,17 +119,30 @@ impl RpcError {
 pub struct BitcoinRpcClient {
     client: Client,
     config: BitcoinRpcConfig,
+    /// The mempool of the last collection by transaction ID. Weight and base fee stay the same
+    /// while a transaction is in the mempool.
+    known: Mutex<HashMap<String, MempoolTransaction>>,
 }
 
-/// The parts of an answer stay text until their type is known. A whole mempool as a tree of
-/// JSON values would take gigabytes.
+/// The answer to one call. The result stays text until its type is known.
 #[derive(Deserialize)]
-struct RpcResponse<'a> {
-    #[serde(borrow)]
-    result: Option<&'a RawValue>,
+struct RpcResponse {
+    result: Option<Box<RawValue>>,
     error: Option<RpcErrorResponse>,
-    #[serde(borrow)]
-    id: &'a RawValue,
+    id: usize,
+}
+
+impl RpcResponse {
+    fn read<'a, T: Deserialize<'a>>(&'a self) -> Result<T, RpcError> {
+        match (&self.error, &self.result) {
+            (Some(RpcErrorResponse { code, message }), _) => Err(RpcError::RpcError {
+                code: *code,
+                message: message.clone(),
+            }),
+            (None, Some(result)) => Ok(serde_json::from_str(result.get())?),
+            (None, None) => Err(RpcError::MissingResult),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -170,7 +197,11 @@ impl BitcoinRpcClient {
             .connect_timeout(config.connect_timeout)
             .timeout(config.timeout)
             .build()?;
-        Ok(Self { client, config })
+        Ok(Self {
+            client,
+            config,
+            known: Mutex::default(),
+        })
     }
 
     async fn credentials(&self) -> Result<(String, String), RpcError> {
@@ -191,92 +222,125 @@ impl BitcoinRpcClient {
         }
     }
 
-    /// Gets the network, the current block height and all mempool transactions
-    pub async fn get_mempool(&self) -> Result<Mempool, RpcError> {
-        debug!("Fetching blockchain height and mempool data");
-
-        let (username, password) = self.credentials().await?;
+    /// Makes several calls in one request. The answers are in the same order.
+    async fn call(
+        &self,
+        calls: impl Iterator<Item = (&'static str, Value)>,
+        (username, password): &(String, String),
+        start: Instant,
+    ) -> Result<Vec<RpcResponse>, RpcError> {
+        let calls: Vec<_> = calls
+            .enumerate()
+            .map(|(id, (method, params))| {
+                json!({"jsonrpc": "1.0", "id": id, "method": method, "params": params})
+            })
+            .collect();
         let response = self
             .client
             .post(&self.config.url)
             .basic_auth(username, Some(password))
-            .json(&json!([
-                {"jsonrpc": "1.0", "id": "height", "method": "getblockchaininfo", "params": []},
-                // Before the listing: a mempool that is loaded now is complete in the next answer.
-                {"jsonrpc": "1.0", "id": "info", "method": "getmempoolinfo", "params": []},
-                // true asks for the details of every transaction
-                {"jsonrpc": "1.0", "id": "mempool", "method": "getrawmempool", "params": [true]},
-            ]))
+            .timeout(self.config.timeout.saturating_sub(start.elapsed()))
+            .json(&calls)
             .send()
             .await?;
         if !response.status().is_success() {
             return Err(RpcError::Status(response.status()));
         }
-        let body = response.bytes().await?;
-
-        // A full mempool takes seconds to parse, which would hold up HTTP requests.
-        let parsed = tokio::task::spawn_blocking(move || parse_mempool(&body)).await;
-        let mempool = parsed.map_err(|_| RpcError::MissingResult("mempool"))??;
-        info!(
-            "Fetched {count} mempool transactions at height {height}",
-            count = mempool.transactions.len(),
-            height = mempool.height
-        );
-        Ok(mempool)
-    }
-}
-
-fn parse_mempool(body: &[u8]) -> Result<Mempool, RpcError> {
-    let mut responses: Vec<RpcResponse> = serde_json::from_slice(body)?;
-    let mut result = |id: &'static str| {
-        let position = responses
-            .iter()
-            .position(|response| response.id.get().trim_matches('"') == id)
-            .ok_or(RpcError::MissingResult(id))?;
-        let response = responses.swap_remove(position);
-        match response.error {
-            Some(RpcErrorResponse { code, message }) => Err(RpcError::RpcError { code, message }),
-            None => response.result.ok_or(RpcError::MissingResult(id)),
+        let mut answers: Vec<RpcResponse> = serde_json::from_slice(&response.bytes().await?)?;
+        answers.sort_by_key(|answer| answer.id);
+        if !answers.iter().map(|answer| answer.id).eq(0..calls.len()) {
+            return Err(RpcError::MissingResult);
         }
-    };
-
-    // The mempool is nearly empty in both states, so the fees would look right and be too low.
-    let info: BlockchainInfo = serde_json::from_str(result("height")?.get())?;
-    if info.initialblockdownload {
-        return Err(RpcError::Syncing);
+        Ok(answers)
     }
-    let mempool: MempoolInfo = serde_json::from_str(result("info")?.get())?;
-    if !mempool.loaded {
-        return Err(RpcError::LoadingMempool);
-    }
-    let entries: HashMap<String, &RawValue> = serde_json::from_str(result("mempool")?.get())?;
 
-    let transactions: Vec<_> = entries
-        .values()
-        .filter_map(|entry| serde_json::from_str::<MempoolEntry>(entry.get()).ok())
-        .filter_map(|entry| entry.transaction())
-        .collect();
-    // Fees from a part of the mempool would look right and be too low.
-    match entries.len() - transactions.len() {
-        0 => Ok(Mempool {
-            chain: info.chain,
-            height: info.blocks,
-            transactions,
-        }),
-        unreadable => Err(RpcError::UnreadableEntries {
-            unreadable,
-            total: entries.len(),
-        }),
+    /// Gets the network, the current block height and all mempool transactions.
+    ///
+    /// Asks for the details of new transactions only. With `getrawmempool true` a node builds all of
+    /// them at once, and each of its RPC threads can keep the hundreds of megabytes that this takes.
+    pub async fn get_mempool(&self) -> Result<Mempool, RpcError> {
+        debug!("Fetching blockchain height and mempool data");
+
+        let start = Instant::now();
+        let login = self.credentials().await?;
+        let mut known = self.known.lock().await;
+        let mut gone = 0;
+        for _ in 0..MAX_LISTINGS {
+            let calls = [
+                ("getblockchaininfo", json!([])),
+                // Before the listing: a mempool that is loaded now is complete in the next answer.
+                ("getmempoolinfo", json!([])),
+                ("getrawmempool", json!([])),
+            ];
+            let answers = self.call(calls.into_iter(), &login, start).await?;
+            // The mempool is nearly empty in both states, so the fees would look right and be too low.
+            let info: BlockchainInfo = answers[0].read()?;
+            if info.initialblockdownload {
+                return Err(RpcError::Syncing);
+            }
+            let mempool: MempoolInfo = answers[1].read()?;
+            if !mempool.loaded {
+                return Err(RpcError::LoadingMempool);
+            }
+            let listed: HashSet<String> = answers[2].read()?;
+            drop(answers);
+
+            known.retain(|id, _| listed.contains(id));
+            let new: Vec<_> = listed
+                .iter()
+                .filter(|id| !known.contains_key(*id))
+                .collect();
+            gone = 0;
+            let mut unreadable = 0;
+            for ids in new.chunks(ENTRIES_PER_REQUEST) {
+                let calls = ids.iter().map(|id| ("getmempoolentry", json!([id])));
+                let answers = self.call(calls, &login, start).await?;
+                for (id, answer) in ids.iter().zip(answers) {
+                    match answer.read::<MempoolEntry>().map(|e| e.transaction()) {
+                        Ok(Some(transaction)) => {
+                            known.insert(id.to_string(), transaction);
+                        }
+                        Err(RpcError::RpcError { code, .. }) if code == NOT_IN_MEMPOOL => gone += 1,
+                        Ok(None) | Err(RpcError::JsonError(_)) => unreadable += 1,
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            // Fees from a part of the mempool would look right and be too low.
+            if unreadable > 0 {
+                let total = listed.len();
+                return Err(RpcError::UnreadableEntries { unreadable, total });
+            }
+            if gone == 0 {
+                info!(
+                    "Fetched {count} mempool transactions at height {height}, {new} of them new",
+                    count = known.len(),
+                    height = info.blocks,
+                    new = new.len()
+                );
+                return Ok(Mempool {
+                    chain: info.chain,
+                    height: info.blocks,
+                    transactions: known.values().copied().collect(),
+                });
+            }
+            // They were mined or replaced after the listing. A new one has what came in their place.
+            debug!("{gone} listed transactions were gone");
+        }
+        Err(RpcError::ChangingMempool { gone })
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/common/node.rs"]
+mod node;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
-    use serde_json::Value;
-    use wiremock::matchers::{body_partial_json, header, method};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+    use wiremock::matchers::{header, method};
+    use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
     fn client(url: String, auth: RpcAuth) -> BitcoinRpcClient {
         BitcoinRpcClient::new(BitcoinRpcConfig {
@@ -295,28 +359,32 @@ mod tests {
         }
     }
 
-    fn answer(mempool: Value) -> ResponseTemplate {
+    fn answer(mempool: Value) -> impl Fn(&Request) -> ResponseTemplate + Clone {
         answer_while(false, true, mempool)
     }
 
-    fn answer_while(syncing: bool, loaded: bool, mempool: Value) -> ResponseTemplate {
+    fn answer_while(
+        syncing: bool,
+        loaded: bool,
+        mempool: Value,
+    ) -> impl Fn(&Request) -> ResponseTemplate + Clone {
         let chain = json!({"chain": "main", "blocks": 850_000, "initialblockdownload": syncing});
-        ResponseTemplate::new(200).set_body_json(json!([
-            {"result": chain, "error": null, "id": "height"},
-            {"result": {"loaded": loaded}, "error": null, "id": "info"},
-            {"result": mempool, "error": null, "id": "mempool"},
-        ]))
+        move |request: &Request| node::answer(request, &chain, loaded, &mempool)
+    }
+
+    async fn answer_with(node: &MockServer, response: impl Respond + 'static) {
+        node.reset().await;
+        Mock::given(method("POST"))
+            .and(header("authorization", "Basic dGVzdDpwYXNz"))
+            .respond_with(response)
+            .mount(node)
+            .await;
     }
 
     /// What the client makes of an answer.
-    async fn fetch(response: ResponseTemplate) -> Result<Mempool, RpcError> {
+    async fn fetch(response: impl Respond + 'static) -> Result<Mempool, RpcError> {
         let node = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(header("authorization", "Basic dGVzdDpwYXNz"))
-            .and(body_partial_json(json!([{}, {}, {"params": [true]}])))
-            .respond_with(response)
-            .mount(&node)
-            .await;
+        answer_with(&node, response).await;
         client(node.uri(), password()).get_mempool().await
     }
 
@@ -343,6 +411,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_mempool_is_listed_again_when_a_transaction_was_gone() {
+        let entry = json!({"weight": 400, "fees": {"base": 0.1}});
+        let before = answer(json!({"kept": entry, "replaced": null}));
+        let after = answer(json!({"kept": entry, "replacement": entry}));
+        for (listings_before, requests, expected) in
+            [(1, 4, Some(2)), (4, 10, Some(2)), (5, 10, None)]
+        {
+            let node = MockServer::start().await;
+            let listings = std::sync::atomic::AtomicUsize::new(0);
+            let (before, after) = (before.clone(), after.clone());
+            let response = move |request: &Request| {
+                let listing = request.body_json::<Vec<Value>>().unwrap().len() == 3;
+                let old = listings.fetch_add(listing.into(), std::sync::atomic::Ordering::SeqCst);
+                let current = old + usize::from(listing);
+                if current > listings_before {
+                    after(request)
+                } else {
+                    before(request)
+                }
+            };
+            answer_with(&node, response).await;
+            let result = client(node.uri(), password()).get_mempool().await;
+            let reason = "the mempool changed during every attempt to read it";
+            match expected {
+                Some(count) => assert_eq!(result.unwrap().transactions.len(), count),
+                None => assert_eq!(result.unwrap_err().public_reason(), reason),
+            }
+            assert_eq!(node.received_requests().await.unwrap().len(), requests);
+        }
+    }
+
+    #[tokio::test]
+    async fn only_new_transactions_are_asked_for_in_small_requests() {
+        let node = MockServer::start().await;
+        let client = client(node.uri(), password());
+        // The weight tells when a transaction was read.
+        let mempool = |ids: std::ops::Range<u32>, weight: u64| {
+            let entry = json!({"weight": weight, "fees": {"base": 0.1}});
+            answer(ids.map(|id| (id.to_string(), entry.clone())).collect())
+        };
+        for (ids, weight, requests, expected) in [
+            (0..2500, 400, vec![3, 1000, 1000, 500], [2500, 0]),
+            (10..2503, 800, vec![3, 3], [2490, 3]),
+            (10..2503, 800, vec![3], [2490, 3]),
+            (0..10, 800, vec![3, 10], [0, 10]),
+        ] {
+            answer_with(&node, mempool(ids, weight)).await;
+            let read = client.get_mempool().await.unwrap().transactions;
+            let count = |weight| read.iter().filter(|t| t.weight == weight).count();
+            assert_eq!([count(400), count(800)], expected);
+            let received = node.received_requests().await.unwrap();
+            let calls = received
+                .iter()
+                .map(|r| r.body_json::<Vec<Value>>().unwrap());
+            assert_eq!(calls.map(|c| c.len()).collect::<Vec<_>>(), requests);
+        }
+    }
+
+    #[tokio::test]
     async fn an_entry_that_cannot_be_read_fails_the_collection() {
         for entry in [
             json!({"weight": 0, "fees": {"base": 0.1}}),
@@ -364,25 +491,23 @@ mod tests {
     async fn answers_without_a_mempool_listing_are_failures() {
         let ok = |body: Value| ResponseTemplate::new(200).set_body_json(body);
         let chain = json!({"chain": "main", "blocks": 1, "initialblockdownload": false});
-        let height = json!({"result": chain, "error": null, "id": "height"});
-        let info = json!({"result": {"loaded": true}, "error": null, "id": "info"});
+        let height = json!({"result": chain, "error": null, "id": 0});
+        let info = json!({"result": {"loaded": true}, "error": null, "id": 1});
+        let twice = json!({"result": [], "error": null, "id": 1});
+        let listing = |result: Value, error: Value| {
+            ok(json!([height, info, {"result": result, "error": error, "id": 2}]))
+        };
         let warming = json!({"code": -28, "message": "Loading block index..."});
         for (response, expected) in [
-            (answer(json!(["a", "b"])), "can't be read"),
-            (answer(json!(null)), "can't be read"),
-            (answer(json!({"size": 5, "bytes": 1000})), "entries that"),
-            (answer_while(true, true, json!({})), "still syncing"),
-            (answer_while(false, false, json!({})), "still loading"),
+            (listing(json!({"a": {}}), json!(null)), "can't be read"),
+            (listing(json!(null), json!(null)), "can't be read"),
+            (listing(json!(null), warming), "answered with an error"),
             (ok(json!([height, info])), "can't be read"),
-            (ok(json!([height, height])), "can't be read"),
-            (ok(json!({"result": {}, "id": "mempool"})), "can't be read"),
+            (ok(json!([height, info, twice])), "can't be read"),
+            (ok(json!({"result": {}, "id": 0})), "can't be read"),
             (
                 ResponseTemplate::new(200).set_body_string("<html>"),
                 "can't be read",
-            ),
-            (
-                ok(json!([height, info, {"result": null, "error": warming, "id": "mempool"}])),
-                "answered with an error",
             ),
             (ResponseTemplate::new(500), "answered with an error"),
             (
@@ -391,13 +516,40 @@ mod tests {
             ),
             (ResponseTemplate::new(401), "refused the credentials"),
             (
-                answer(json!({})).set_delay(Duration::from_secs(60)),
+                ok(json!([])).set_delay(Duration::from_secs(60)),
                 "did not answer in time",
             ),
         ] {
             let reason = fetch(response).await.unwrap_err().public_reason();
             assert!(reason.contains(expected), "{expected}: {reason}");
         }
+        for (syncing, loaded, expected) in [(true, true, "syncing"), (false, false, "loading")] {
+            let result = fetch(answer_while(syncing, loaded, json!({}))).await;
+            let reason = result.unwrap_err().public_reason();
+            assert!(reason.contains(expected), "{expected}: {reason}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_time_limit_is_for_all_requests_together() {
+        let entries: Value = (0..5000)
+            .map(|id| {
+                (
+                    id.to_string(),
+                    json!({"weight": 400, "fees": {"base": 0.1}}),
+                )
+            })
+            .collect();
+        let mempool = answer(entries);
+        // Six requests, each within the limit of half a second
+        let slow = move |request: &Request| mempool(request).set_delay(Duration::from_millis(200));
+        let node = MockServer::start().await;
+        answer_with(&node, slow).await;
+        let result = client(node.uri(), password()).get_mempool().await;
+        let reason = result.unwrap_err().public_reason();
+        assert_eq!(reason, "the Bitcoin node did not answer in time");
+        let requests = node.received_requests().await.unwrap().len();
+        assert!((2..6).contains(&requests), "{requests}");
     }
 
     #[tokio::test]
@@ -413,8 +565,9 @@ mod tests {
     async fn a_new_cookie_is_used_without_a_restart() {
         let node = MockServer::start().await;
         for (login, status) in [("Basic YTox", 200), ("Basic YToy", 503)] {
-            let response = match status {
-                200 => answer(json!({})),
+            let good = answer(json!({}));
+            let response = move |request: &Request| match status {
+                200 => good(request),
                 status => ResponseTemplate::new(status),
             };
             let login = Mock::given(header("authorization", login));
