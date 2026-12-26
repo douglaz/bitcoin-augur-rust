@@ -1,7 +1,7 @@
 use bitcoin_augur::MempoolSnapshot;
 use jiff::{civil::Date, tz::Offset, Span, Timestamp, ToSpan};
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use thiserror::Error;
@@ -44,23 +44,24 @@ impl SnapshotStore {
     }
 
     /// The network that the data folder belongs to, from its file `chain`. A folder without that file
-    /// is given to `current`. The disk is only asked once.
-    pub fn chain(&self, current: &str) -> &str {
-        self.chain.get_or_init(|| {
-            let path = self.data_dir.join("chain");
-            let stored = fs::read_to_string(&path).map(|chain| chain.trim().to_string());
-            let stored = stored.or_else(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    write_whole(&path, current)?;
-                    return Ok(current.to_string());
+    /// is given to `current`. The disk is only asked until the network is known.
+    pub fn chain(&self, current: &str) -> Result<&str, PersistenceError> {
+        if let Some(chain) = self.chain.get() {
+            return Ok(chain);
+        }
+        let path = self.data_dir.join("chain");
+        let stored = match fs::read_to_string(&path) {
+            Ok(chain) => chain.trim().to_string(),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                // Fees don't need the disk, so a full one doesn't stop them.
+                if let Err(e) = write_whole(&path, current) {
+                    warn!("Failed to note the network of the snapshots: {e}");
                 }
-                Err(e)
-            });
-            stored.unwrap_or_else(|e| {
-                warn!("Can't tell the network of the stored snapshots: {e}");
                 current.to_string()
-            })
-        })
+            }
+            Err(e) => return Err(e.into()),
+        };
+        Ok(self.chain.get_or_init(|| stored))
     }
 
     /// Saves a mempool snapshot to disk, as `YYYY-MM-DD/HEIGHT_UNIXTIME.json` by UTC date
@@ -321,17 +322,21 @@ mod tests {
     #[test]
     fn a_folder_keeps_the_network_that_used_it_first() {
         let (store, dir) = store();
-        assert_eq!(store.chain("signet"), "signet");
-        assert_eq!(store.chain("main"), "signet");
+        assert_eq!(store.chain("signet").unwrap(), "signet");
+        assert_eq!(store.chain("main").unwrap(), "signet");
         let restarted = || SnapshotStore::new(dir.path()).unwrap();
-        assert_eq!(restarted().chain("main"), "signet");
+        assert_eq!(restarted().chain("main").unwrap(), "signet");
         // Written by hand
         fs::write(dir.path().join("chain"), "main\n").unwrap();
-        assert_eq!(restarted().chain("signet"), "main");
-        // A failing disk doesn't stop the fees.
+        assert_eq!(restarted().chain("signet").unwrap(), "main");
+        // The snapshots may be from another network.
         fs::remove_file(dir.path().join("chain")).unwrap();
         fs::create_dir(dir.path().join("chain")).unwrap();
-        assert_eq!(restarted().chain("signet"), "signet");
+        assert!(restarted().chain("signet").is_err());
+        // A disk that can't be written doesn't stop the fees.
+        let store = restarted();
+        fs::remove_dir_all(dir.path()).unwrap();
+        assert_eq!(store.chain("signet").unwrap(), "signet");
     }
 
     #[test]

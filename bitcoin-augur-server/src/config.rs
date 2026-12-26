@@ -210,7 +210,10 @@ impl<'a> Sources<'a> {
     fn get<T: FromStr<Err: Display>>(&self, key: &str, default: T) -> Result<T> {
         let value = match self.flag(key)? {
             Some(value) => Some(value),
-            None => self.env(key)?.or(self.file(key)?),
+            None => match self.env(key)? {
+                Some(value) => Some(value),
+                None => self.file(key)?,
+            },
         };
         let Some(value) = value else {
             return Ok(default);
@@ -437,6 +440,8 @@ mod tests {
         assert_eq!(interval(&[], &[], yaml), 1500);
         assert_eq!(interval(&[], &env, yaml), 2500);
         assert_eq!(interval(&["--interval-secs", "3"], &env, yaml), 3000);
+        // A value that is not used can't stop the start.
+        assert_eq!(interval(&[], &env, "collector: {interval_ms: [1]}"), 2500);
     }
 
     #[test]

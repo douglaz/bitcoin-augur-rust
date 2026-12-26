@@ -107,6 +107,7 @@ impl MempoolCollector {
             CollectorError::OtherNetwork { .. } => {
                 "the Bitcoin node is on another network than the stored snapshots"
             }
+            CollectorError::PersistenceError(_) => "the data folder can't be read",
             _ => "internal error",
         };
         // The alternate format also shows causes, such as a refused connection.
@@ -121,7 +122,7 @@ impl MempoolCollector {
         let mempool = self.bitcoin_client.get_mempool().await?;
         let this = self.clone();
         spawn_blocking(move || {
-            let folder = this.snapshot_store.chain(&mempool.chain);
+            let folder = this.snapshot_store.chain(&mempool.chain)?;
             if folder != mempool.chain {
                 return Err(CollectorError::OtherNetwork {
                     node: mempool.chain,

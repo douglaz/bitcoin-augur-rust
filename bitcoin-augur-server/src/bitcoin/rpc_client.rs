@@ -1,6 +1,6 @@
 use super::Mempool;
 use bitcoin_augur::MempoolTransaction;
-use reqwest::{Client, StatusCode};
+use reqwest::{redirect::Policy, Client, StatusCode};
 use serde::Deserialize;
 use serde_json::{json, value::RawValue};
 use std::collections::HashMap;
@@ -165,6 +165,8 @@ impl BitcoinRpcClient {
         let client = Client::builder()
             // Proxy settings in the environment would send the login to the proxy.
             .no_proxy()
+            // A node never redirects, and the login could follow to an address without TLS.
+            .redirect(Policy::none())
             .connect_timeout(config.connect_timeout)
             .timeout(config.timeout)
             .build()?;
@@ -383,6 +385,10 @@ mod tests {
                 "answered with an error",
             ),
             (ResponseTemplate::new(500), "answered with an error"),
+            (
+                ResponseTemplate::new(307).insert_header("location", "/elsewhere"),
+                "answered with an error",
+            ),
             (ResponseTemplate::new(401), "refused the credentials"),
             (
                 answer(json!({})).set_delay(Duration::from_secs(60)),
