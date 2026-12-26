@@ -49,8 +49,9 @@ pub async fn get_fee_for_target(
     );
 
     // Get estimate for specific block target
-    let estimate = collector.get_estimate_for_blocks(num_blocks).await?;
+    // Asked first: a collection during the calculation must not make old fees look fresh.
     let stale = collector.problem().await.is_some();
+    let estimate = collector.get_estimate_for_blocks(num_blocks).await?;
     let response = transform_fee_estimate(estimate, stale);
     debug!(
         "Returning fee estimates with {} targets",
