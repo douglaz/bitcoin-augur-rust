@@ -3,8 +3,8 @@
 use serde_json::{json, Value};
 use wiremock::{Request, ResponseTemplate};
 
-/// The answers of a node with these mempool entries by transaction ID. One that is `null` leaves
-/// the mempool after the listing.
+/// The answers of a node with these mempool entries by transaction ID. One that is `null` is gone
+/// after the listing.
 pub fn answer(request: &Request, chain: &Value, loaded: bool, entries: &Value) -> ResponseTemplate {
     let calls: Vec<Value> = request.body_json().unwrap();
     let answer = |call: &Value| {

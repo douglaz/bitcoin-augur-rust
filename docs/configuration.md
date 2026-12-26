@@ -74,13 +74,15 @@ The server asks the node directly. It ignores proxy settings such as `HTTP_PROXY
 Other users of the machine can see flags. Prefer the environment or a file for the password. Credentials in the URL are
 refused.
 
-The server only needs four calls of the node. This gives a user called `augur` no others. The second line keeps every other user
-unrestricted, which `rpcwhitelist` alone would not:
+The server only needs four calls of the node. This line in `bitcoin.conf` gives a user called `augur` no others:
 
 ```ini
 rpcwhitelist=augur:getblockchaininfo,getmempoolinfo,getrawmempool,getmempoolentry
-rpcwhitelistdefault=0
 ```
+
+Replace an older line for the same user: with two of them only the calls that are in both are allowed. As soon as there is any such
+line, Bitcoin Core refuses every call of the users without one, `bitcoin-cli` with its cookie included. When they had full access
+before and should keep it, also set `rpcwhitelistdefault=0`.
 
 ## Health check
 

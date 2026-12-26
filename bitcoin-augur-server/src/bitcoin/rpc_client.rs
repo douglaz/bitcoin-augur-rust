@@ -14,6 +14,9 @@ use tracing::{debug, info};
 /// How many transactions one request asks for
 const ENTRIES_PER_REQUEST: usize = 1000;
 
+/// How often a collection lists the mempool again because a listed transaction was gone
+const MAX_LISTINGS: usize = 5;
+
 /// Bitcoin Core's error for a transaction that is not in the mempool
 const NOT_IN_MEMPOOL: i32 = -5;
 
@@ -85,6 +88,9 @@ pub enum RpcError {
 
     #[error("{unreadable} of {total} mempool entries can't be read")]
     UnreadableEntries { unreadable: usize, total: usize },
+
+    #[error("{gone} transactions were gone after the last of {MAX_LISTINGS} mempool listings")]
+    ChangingMempool { gone: usize },
 }
 
 impl RpcError {
@@ -104,6 +110,7 @@ impl RpcError {
             Self::Syncing => "the Bitcoin node is still syncing",
             Self::LoadingMempool => "the Bitcoin node is still loading its mempool",
             Self::UnreadableEntries { .. } => "the mempool has entries that can't be read",
+            Self::ChangingMempool { .. } => "the mempool changed during every attempt to read it",
         }
     }
 }
@@ -112,7 +119,7 @@ impl RpcError {
 pub struct BitcoinRpcClient {
     client: Client,
     config: BitcoinRpcConfig,
-    /// The mempool of the last collection by transaction ID. Weight and base fee never change.
+    /// The mempool of the last collection by transaction ID. Weight and base fee stay the same.
     known: Mutex<HashMap<String, MempoolTransaction>>,
 }
 
@@ -218,7 +225,8 @@ impl BitcoinRpcClient {
     async fn call(
         &self,
         calls: impl Iterator<Item = (&'static str, Value)>,
-        deadline: Instant,
+        (username, password): &(String, String),
+        start: Instant,
     ) -> Result<Vec<RpcResponse>, RpcError> {
         let calls: Vec<_> = calls
             .enumerate()
@@ -226,12 +234,11 @@ impl BitcoinRpcClient {
                 json!({"jsonrpc": "1.0", "id": id, "method": method, "params": params})
             })
             .collect();
-        let (username, password) = self.credentials().await?;
         let response = self
             .client
             .post(&self.config.url)
             .basic_auth(username, Some(password))
-            .timeout(deadline.saturating_duration_since(Instant::now()))
+            .timeout(self.config.timeout.saturating_sub(start.elapsed()))
             .json(&calls)
             .send()
             .await?;
@@ -253,63 +260,73 @@ impl BitcoinRpcClient {
     pub async fn get_mempool(&self) -> Result<Mempool, RpcError> {
         debug!("Fetching blockchain height and mempool data");
 
-        let deadline = Instant::now() + self.config.timeout;
-        let calls = [
-            ("getblockchaininfo", json!([])),
-            // Before the listing: a mempool that is loaded now is complete in the next answer.
-            ("getmempoolinfo", json!([])),
-            ("getrawmempool", json!([])),
-        ];
-        let answers = self.call(calls.into_iter(), deadline).await?;
-        // The mempool is nearly empty in both states, so the fees would look right and be too low.
-        let info: BlockchainInfo = answers[0].read()?;
-        if info.initialblockdownload {
-            return Err(RpcError::Syncing);
-        }
-        let mempool: MempoolInfo = answers[1].read()?;
-        if !mempool.loaded {
-            return Err(RpcError::LoadingMempool);
-        }
-        let listed: HashSet<String> = answers[2].read()?;
-
+        let start = Instant::now();
+        let login = self.credentials().await?;
         let mut known = self.known.lock().await;
-        known.retain(|id, _| listed.contains(id));
-        let new: Vec<_> = listed
-            .iter()
-            .filter(|id| !known.contains_key(*id))
-            .collect();
-        let mut unreadable = 0;
-        for ids in new.chunks(ENTRIES_PER_REQUEST) {
-            let calls = ids.iter().map(|id| ("getmempoolentry", json!([id])));
-            let answers = self.call(calls, deadline).await?;
-            for (id, answer) in ids.iter().zip(answers) {
-                match answer.read::<MempoolEntry>().map(|e| e.transaction()) {
-                    Ok(Some(transaction)) => {
-                        known.insert(id.to_string(), transaction);
+        let mut gone = 0;
+        for _ in 0..MAX_LISTINGS {
+            let calls = [
+                ("getblockchaininfo", json!([])),
+                // Before the listing: a mempool that is loaded now is complete in the next answer.
+                ("getmempoolinfo", json!([])),
+                ("getrawmempool", json!([])),
+            ];
+            let answers = self.call(calls.into_iter(), &login, start).await?;
+            // The mempool is nearly empty in both states, so the fees would look right and be too low.
+            let info: BlockchainInfo = answers[0].read()?;
+            if info.initialblockdownload {
+                return Err(RpcError::Syncing);
+            }
+            let mempool: MempoolInfo = answers[1].read()?;
+            if !mempool.loaded {
+                return Err(RpcError::LoadingMempool);
+            }
+            let listed: HashSet<String> = answers[2].read()?;
+            drop(answers);
+
+            known.retain(|id, _| listed.contains(id));
+            let new: Vec<_> = listed
+                .iter()
+                .filter(|id| !known.contains_key(*id))
+                .collect();
+            gone = 0;
+            let mut unreadable = 0;
+            for ids in new.chunks(ENTRIES_PER_REQUEST) {
+                let calls = ids.iter().map(|id| ("getmempoolentry", json!([id])));
+                let answers = self.call(calls, &login, start).await?;
+                for (id, answer) in ids.iter().zip(answers) {
+                    match answer.read::<MempoolEntry>().map(|e| e.transaction()) {
+                        Ok(Some(transaction)) => {
+                            known.insert(id.to_string(), transaction);
+                        }
+                        Err(RpcError::RpcError { code, .. }) if code == NOT_IN_MEMPOOL => gone += 1,
+                        Ok(None) | Err(RpcError::JsonError(_)) => unreadable += 1,
+                        Err(e) => return Err(e),
                     }
-                    // It was mined or replaced after the listing.
-                    Err(RpcError::RpcError { code, .. }) if code == NOT_IN_MEMPOOL => {}
-                    Ok(None) | Err(RpcError::JsonError(_)) => unreadable += 1,
-                    Err(e) => return Err(e),
                 }
             }
+            // Fees from a part of the mempool would look right and be too low.
+            if unreadable > 0 {
+                let total = listed.len();
+                return Err(RpcError::UnreadableEntries { unreadable, total });
+            }
+            if gone == 0 {
+                info!(
+                    "Fetched {count} mempool transactions at height {height}, {new} of them new",
+                    count = known.len(),
+                    height = info.blocks,
+                    new = new.len()
+                );
+                return Ok(Mempool {
+                    chain: info.chain,
+                    height: info.blocks,
+                    transactions: known.values().copied().collect(),
+                });
+            }
+            // They were mined or replaced after the listing. A new one has what came in their place.
+            debug!("{gone} listed transactions were gone, listing the mempool again");
         }
-        // Fees from a part of the mempool would look right and be too low.
-        if unreadable > 0 {
-            let total = listed.len();
-            return Err(RpcError::UnreadableEntries { unreadable, total });
-        }
-        info!(
-            "Fetched {count} mempool transactions at height {height}, {new} of them new",
-            count = known.len(),
-            height = info.blocks,
-            new = new.len()
-        );
-        Ok(Mempool {
-            chain: info.chain,
-            height: info.blocks,
-            transactions: known.values().copied().collect(),
-        })
+        Err(RpcError::ChangingMempool { gone })
     }
 }
 
@@ -341,11 +358,15 @@ mod tests {
         }
     }
 
-    fn answer(mempool: Value) -> impl Respond {
+    fn answer(mempool: Value) -> impl Fn(&Request) -> ResponseTemplate + Clone {
         answer_while(false, true, mempool)
     }
 
-    fn answer_while(syncing: bool, loaded: bool, mempool: Value) -> impl Respond {
+    fn answer_while(
+        syncing: bool,
+        loaded: bool,
+        mempool: Value,
+    ) -> impl Fn(&Request) -> ResponseTemplate + Clone {
         let chain = json!({"chain": "main", "blocks": 850_000, "initialblockdownload": syncing});
         move |request: &Request| node::answer(request, &chain, loaded, &mempool)
     }
@@ -373,7 +394,6 @@ mod tests {
             // 0.00000116 * 1e8 is just below 116
             "b": {"vsize": 150, "fees": {"base": 0.00000116}},
             "free": {"weight": 400, "fees": {"base": 0.0}},
-            "mined after the listing": null,
         });
         let expected = |transactions: &[(u64, u64)]| Mempool {
             chain: "main".to_string(),
@@ -387,6 +407,38 @@ mod tests {
         read.transactions.sort_by_key(|t| t.weight);
         assert_eq!(read, expected(&[(400, 0), (600, 116), (1000, 1000)]));
         assert_eq!(fetch(answer(json!({}))).await.unwrap(), expected(&[]));
+    }
+
+    #[tokio::test]
+    async fn the_mempool_is_listed_again_when_a_transaction_was_gone() {
+        let entry = json!({"weight": 400, "fees": {"base": 0.1}});
+        let before = answer(json!({"kept": entry, "replaced": null}));
+        let after = answer(json!({"kept": entry, "replacement": entry}));
+        for (listings_before, requests, expected) in
+            [(1, 4, Some(2)), (4, 10, Some(2)), (5, 10, None)]
+        {
+            let node = MockServer::start().await;
+            let listings = std::sync::atomic::AtomicUsize::new(0);
+            let (before, after) = (before.clone(), after.clone());
+            let response = move |request: &Request| {
+                let listing = request.body_json::<Vec<Value>>().unwrap().len() == 3;
+                let old = listings.fetch_add(listing.into(), std::sync::atomic::Ordering::SeqCst);
+                let current = old + usize::from(listing);
+                if current > listings_before {
+                    after(request)
+                } else {
+                    before(request)
+                }
+            };
+            answer_with(&node, response).await;
+            let result = client(node.uri(), password()).get_mempool().await;
+            let reason = "the mempool changed during every attempt to read it";
+            match expected {
+                Some(count) => assert_eq!(result.unwrap().transactions.len(), count),
+                None => assert_eq!(result.unwrap_err().public_reason(), reason),
+            }
+            assert_eq!(node.received_requests().await.unwrap().len(), requests);
+        }
     }
 
     #[tokio::test]
@@ -440,6 +492,7 @@ mod tests {
         let chain = json!({"chain": "main", "blocks": 1, "initialblockdownload": false});
         let height = json!({"result": chain, "error": null, "id": 0});
         let info = json!({"result": {"loaded": true}, "error": null, "id": 1});
+        let twice = json!({"result": [], "error": null, "id": 1});
         let listing = |result: Value, error: Value| {
             ok(json!([height, info, {"result": result, "error": error, "id": 2}]))
         };
@@ -449,7 +502,7 @@ mod tests {
             (listing(json!(null), json!(null)), "can't be read"),
             (listing(json!(null), warming), "answered with an error"),
             (ok(json!([height, info])), "can't be read"),
-            (ok(json!([height, info, info])), "can't be read"),
+            (ok(json!([height, info, twice])), "can't be read"),
             (ok(json!({"result": {}, "id": 0})), "can't be read"),
             (
                 ResponseTemplate::new(200).set_body_string("<html>"),
@@ -488,12 +541,14 @@ mod tests {
             .collect();
         let mempool = answer(entries);
         // Six requests, each within the limit of half a second
-        let slow = move |request: &Request| {
-            let answer = mempool.respond(request);
-            answer.set_delay(Duration::from_millis(200))
-        };
-        let reason = fetch(slow).await.unwrap_err().public_reason();
+        let slow = move |request: &Request| mempool(request).set_delay(Duration::from_millis(200));
+        let node = MockServer::start().await;
+        answer_with(&node, slow).await;
+        let result = client(node.uri(), password()).get_mempool().await;
+        let reason = result.unwrap_err().public_reason();
         assert_eq!(reason, "the Bitcoin node did not answer in time");
+        let requests = node.received_requests().await.unwrap().len();
+        assert!((2..6).contains(&requests), "{requests}");
     }
 
     #[tokio::test]
@@ -511,7 +566,7 @@ mod tests {
         for (login, status) in [("Basic YTox", 200), ("Basic YToy", 503)] {
             let good = answer(json!({}));
             let response = move |request: &Request| match status {
-                200 => good.respond(request),
+                200 => good(request),
                 status => ResponseTemplate::new(status),
             };
             let login = Mock::given(header("authorization", login));
