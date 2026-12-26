@@ -37,10 +37,16 @@ impl SnapshotStore {
             path = data_dir.display()
         );
 
-        Ok(Self {
-            data_dir,
-            chain: OnceLock::new(),
-        })
+        // Without a file that can be read, `chain` decides at the first collection.
+        let stored = fs::read_to_string(data_dir.join("chain"));
+        let chain =
+            stored.map_or_else(|_| OnceLock::new(), |chain| chain.trim().to_string().into());
+        Ok(Self { data_dir, chain })
+    }
+
+    /// The network of the stored snapshots, unless it is not known yet
+    pub fn known_chain(&self) -> Option<&str> {
+        self.chain.get().map(String::as_str)
     }
 
     /// The network that the data folder belongs to, from its file `chain`. A folder without that file
@@ -329,9 +335,12 @@ mod tests {
     #[test]
     fn a_folder_keeps_the_network_that_used_it_first() {
         let (store, dir) = store();
+        assert_eq!(store.known_chain(), None);
         assert_eq!(store.chain("signet").unwrap(), "signet");
+        assert_eq!(store.known_chain(), Some("signet"));
         assert_eq!(store.chain("main").unwrap(), "signet");
         let restarted = || SnapshotStore::new(dir.path()).unwrap();
+        assert_eq!(restarted().known_chain(), Some("signet"));
         assert_eq!(restarted().chain("main").unwrap(), "signet");
         // Written by hand
         fs::write(dir.path().join("chain"), "main\n").unwrap();

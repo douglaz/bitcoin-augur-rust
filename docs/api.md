@@ -9,6 +9,7 @@ The latest fees for 3, 6, 9, 12, 18, 24, 36, 48, 72, 96 and 144 blocks, each at 
 ```json
 {
   "mempool_update_time": "2026-08-30T12:00:00.000Z",
+  "network": "main",
   "estimates": {
     "6": {
       "probabilities": {
@@ -21,6 +22,9 @@ The latest fees for 3, 6, 9, 12, 18, 24, 36, 48, 72, 96 and 144 blocks, each at 
 ```
 
 - `mempool_update_time` is the time of the newest snapshot the fees come from.
+- `network` is the network the fees are for, as Bitcoin Core names it: `main`, `test`, `testnet4`, `signet` or `regtest`. In test
+  mode it is `test mode`. The field is missing while the server does not know the network: before its first collection with a
+  new data folder.
 - A target or a confidence without a quote is missing. A new server quotes nothing (`"estimates": {}`) until it has seen the
   same block height twice, normally after the second collection.
 - `"stale": true` means that the fees are too old to trust, for the reason that `/health` gives. Otherwise the field is missing.

@@ -206,6 +206,11 @@ impl MempoolCollector {
         })
     }
 
+    /// The network of all fees, or `None` while it is not known
+    pub fn network(&self) -> Option<&str> {
+        self.snapshot_store.known_chain()
+    }
+
     /// Gets the latest fee estimate, and whether it is too old to trust
     pub async fn get_latest_estimate(&self) -> Option<(FeeEstimate, bool)> {
         let status = self.status.read().await;

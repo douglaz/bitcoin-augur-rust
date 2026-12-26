@@ -10,6 +10,10 @@ pub struct FeeEstimateResponse {
     #[serde(rename = "mempool_update_time")]
     pub mempool_update_time: String,
 
+    /// The network of the snapshots, in the words of Bitcoin Core: `main`, `signet` and so on
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<String>,
+
     /// Map of block targets to their probability estimates
     pub estimates: BTreeMap<String, BlockTargetResponse>,
 
@@ -34,7 +38,11 @@ pub struct ProbabilityResponse {
 }
 
 /// Transform internal FeeEstimate to API response format
-pub fn transform_fee_estimate(estimate: FeeEstimate, stale: bool) -> FeeEstimateResponse {
+pub fn transform_fee_estimate(
+    estimate: FeeEstimate,
+    network: Option<&str>,
+    stale: bool,
+) -> FeeEstimateResponse {
     let estimates = estimate
         .estimates
         .into_iter()
@@ -47,6 +55,7 @@ pub fn transform_fee_estimate(estimate: FeeEstimate, stale: bool) -> FeeEstimate
 
     FeeEstimateResponse {
         mempool_update_time: format_timestamp(estimate.timestamp),
+        network: network.map(str::to_string),
         estimates,
         stale,
     }

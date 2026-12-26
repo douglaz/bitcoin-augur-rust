@@ -36,6 +36,7 @@ impl Server {
         let data = TempDir::new()?;
         let store = SnapshotStore::new(data.path())?;
         let target = store_history(&store, id, end)?;
+        store.chain("signet")?;
         let collector = Arc::new(MempoolCollector::new(
             BitcoinClient::Mock,
             SnapshotStore::new(data.path())?,
@@ -71,6 +72,7 @@ async fn fees_are_the_recorded_answers() -> anyhow::Result<()> {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["estimates"], expected, "{id}");
         assert!(body["mempool_update_time"].is_string());
+        assert_eq!(body["network"], "signet");
     }
     Ok(())
 }
@@ -82,6 +84,7 @@ async fn fees_for_a_target_are_the_recorded_answers() -> anyhow::Result<()> {
     let (status, body) = server.get(&format!("/fees/target/{target}")).await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["estimates"], recorded("1.0", "congested-3"));
+    assert_eq!(body["network"], "signet");
 
     for accepted in ["3", "144"] {
         let (status, body) = server.get(&format!("/fees/target/{accepted}")).await?;
@@ -129,6 +132,7 @@ async fn past_fees_come_from_the_day_before_the_requested_time() -> anyhow::Resu
         assert_eq!(body["estimates"], recorded("1.0", "congested-0"));
         let shown = format!("{:.3}", Timestamp::from_second(end)?);
         assert_eq!(body["mempool_update_time"], shown);
+        assert_eq!(body["network"], "signet");
         assert_eq!(body.get("stale"), None);
     }
     Ok(())

@@ -109,7 +109,9 @@ async fn health_and_fees_tell_when_collections_fail() -> anyhow::Result<()> {
             server.get("/fees").await?.0,
             StatusCode::SERVICE_UNAVAILABLE
         );
-        assert_eq!(server.get("/fees/target/6").await?.1["stale"], true);
+        let (_, unknown) = server.get("/fees/target/6").await?;
+        assert_eq!(unknown["stale"], true);
+        assert_eq!(unknown.get("network"), None);
 
         for (bad, reason) in [
             (good.clone().set_delay(Duration::from_secs(60)), "in time"),
@@ -141,6 +143,8 @@ async fn health_and_fees_tell_when_collections_fail() -> anyhow::Result<()> {
             assert_eq!(status, StatusCode::OK);
             assert_eq!(stale["stale"].take(), true);
             assert_eq!(stale["mempool_update_time"], fresh["mempool_update_time"]);
+            // Also when the node is on another one now
+            assert_eq!(stale["network"], "main");
             assert_eq!(server.get("/fees/target/6").await?.1["stale"], true);
         }
     }
