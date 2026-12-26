@@ -52,7 +52,7 @@ impl SnapshotStore {
         let path = self.data_dir.join("chain");
         let stored = match fs::read_to_string(&path) {
             Ok(chain) => chain.trim().to_string(),
-            Err(e) if e.kind() == ErrorKind::NotFound => {
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
                 // Fees don't need the disk, so a full one doesn't stop them.
                 if let Err(e) = write_whole(&path, current) {
                     warn!("Failed to note the network of the snapshots: {e}");
