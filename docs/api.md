@@ -25,6 +25,7 @@ The latest fees for 3, 6, 9, 12, 18, 24, 36, 48, 72, 96 and 144 blocks, each at 
 - `network` is the network the fees are for, as Bitcoin Core names it: `main`, `test`, `testnet4`, `signet` or `regtest`. For
   the invented data of test mode it is `test mode`. The field is missing while the server does not know the network: before the
   first collection with a new data folder or one from before version 0.1.0, or when the file `chain` in it is damaged.
+  Version 0.1.0 never sends it.
 - A target or a confidence without a quote is missing. A new server quotes nothing (`"estimates": {}`) until it has seen the
   same block height twice, normally after the second collection.
 - `"stale": true` means that the fees are too old to trust, for the reason that `/health` gives. Otherwise the field is missing.

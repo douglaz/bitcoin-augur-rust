@@ -98,7 +98,6 @@ cargo build --release --locked
 ```json
 {
   "mempool_update_time": "2026-08-30T12:00:00.000Z",
-  "network": "main",
   "estimates": {
     "6": { "probabilities": { "0.05": { "fee_rate": 2.5 }, "0.95": { "fee_rate": 12.3 } } }
   }
