@@ -74,6 +74,16 @@ The server asks the node directly. It ignores proxy settings such as `HTTP_PROXY
 Other users of the machine can see flags. Prefer the environment or a file for the password. Credentials in the URL are
 refused.
 
+The server only needs four calls of the node. This line in `bitcoin.conf` gives a user called `augur` no others:
+
+```ini
+rpcwhitelist=augur:getblockchaininfo,getmempoolinfo,getrawmempool,getmempoolentry
+```
+
+Replace an older line for the same user: with two of them only the calls that are in both are allowed. As soon as there is any such
+line, Bitcoin Core refuses every call of the users without one, `bitcoin-cli` with its cookie included. When they had full access
+before and should keep it, also set `rpcwhitelistdefault=0`.
+
 ## Health check
 
 `bitcoin-augur-server --health-check` asks the running server for its health and exits, with status 0 only when the fees can
@@ -81,9 +91,9 @@ be trusted. It uses the host and port of its own flags, environment and file, so
 
 ## Time limits
 
-`bitcoin_rpc.connect_timeout_secs` limits connecting to the node and `bitcoin_rpc.timeout_secs` the whole request,
-until the last byte of the answer. Bitcoin Core needs a while to list a full mempool, so keep the second one well above
-the time a collection takes. After a failure the server tries again at the next interval.
+`bitcoin_rpc.connect_timeout_secs` limits connecting to the node and `bitcoin_rpc.timeout_secs` a whole collection,
+until the last byte of the last answer. The first one takes longest, because it asks for the details of every transaction in the
+mempool. After a failure the server tries again at the next interval, and only asks for what is still missing.
 
 ## Access
 

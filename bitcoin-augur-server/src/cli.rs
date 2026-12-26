@@ -40,7 +40,7 @@ pub struct Cli {
     #[arg(long)]
     pub rpc_connect_timeout_secs: Option<u64>,
 
-    /// Seconds to wait for the complete answer of Bitcoin Core. A full mempool takes it a while.
+    /// Seconds to wait for all answers of a collection. The first full mempool takes a while.
     /// [default: 120]
     #[arg(long)]
     pub rpc_timeout_secs: Option<u64>,

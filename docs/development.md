@@ -16,6 +16,7 @@ cargo deny check
 formal/check.sh                      # the proofs, and the model against the recorded answers
 nix build .#bitcoin-augur-server     # fails unless the binary is static
 ./result/bin/bitcoin-augur-server --version
+scripts/test-node-memory.py result/bin/bitcoin-augur-server   # needs bitcoind: collecting must not make its memory climb
 nix build .#docker -o result-image   # the container image
 scripts/test-image.sh result-image   # needs docker: runs it locked down, and fails if it holds more than the server
 ```
@@ -26,6 +27,7 @@ scripts/test-image.sh result-image   # needs docker: runs it locked down, and fa
   library must give the same quotes, and the server must serve them. `regenerate.sh --check` asks the jar again.
 - [`formal`](../formal/README.md): the same rules in Lean, compared with the same answers.
 - `bitcoin-augur/tests/limits.rs`: what the library refuses, and that no input makes it panic.
+- `scripts/test-node-memory.py`: the built server against a real node with a full mempool.
 - `bitcoin-augur-server/tests`: the HTTP API, a node or a disk that fails, and the built program.
 
 ## Are the tests good enough?

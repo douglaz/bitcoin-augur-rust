@@ -57,6 +57,8 @@
               checks.lean4
               bashInteractive
               git
+              bitcoind
+              python3
               cargo-edit
               cargo-outdated
               # For bitcoin-augur/tests/reference/regenerate.sh
@@ -77,6 +79,7 @@
           advisories = pkgs.mkShellNoCC {
             packages = [ rustToolchainMinimal checks.cargo-audit checks.cargo-deny ];
           };
+          node = pkgs.mkShellNoCC { packages = [ pkgs.bitcoind pkgs.python3 ]; };
           lean = pkgs.mkShell (leanSettings // { packages = [ rustToolchainMinimal checks.lean4 ]; });
         };
 

@@ -17,6 +17,9 @@ use tokio::time::Instant;
 use tower::ServiceExt;
 use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
 
+#[path = "common/node.rs"]
+mod node;
+
 struct Server {
     collector: Arc<MempoolCollector>,
     node: MockServer,
@@ -49,9 +52,10 @@ impl Server {
         })
     }
 
-    async fn collect(&self, node_says: &ResponseTemplate) {
+    async fn collect(&self, node_says: &NodeSays) {
         self.node.reset().await;
-        let mock = Mock::given(any()).respond_with(node_says.clone());
+        let node_says = node_says.clone();
+        let mock = Mock::given(any()).respond_with(move |request: &_| node_says(request));
         mock.mount(&self.node).await;
         self.collector.collect().await;
     }
@@ -74,20 +78,15 @@ impl Server {
     }
 }
 
-fn mempool(entries: Value) -> ResponseTemplate {
+type NodeSays = Arc<dyn Fn(&wiremock::Request) -> ResponseTemplate + Send + Sync>;
+
+fn mempool(entries: Value) -> NodeSays {
     mempool_on("main", entries)
 }
 
-fn mempool_on(chain: &str, entries: Value) -> ResponseTemplate {
-    ResponseTemplate::new(200).set_body_json(json!([
-        {
-            "result": {"chain": chain, "blocks": 850_000, "initialblockdownload": false},
-            "error": null,
-            "id": "height"
-        },
-        {"result": {"loaded": true}, "error": null, "id": "info"},
-        {"result": entries, "error": null, "id": "mempool"},
-    ]))
+fn mempool_on(chain: &str, entries: Value) -> NodeSays {
+    let chain = json!({"chain": chain, "blocks": 850_000, "initialblockdownload": false});
+    Arc::new(move |request| node::answer(request, &chain, true, &entries))
 }
 
 async fn wait(duration: Duration) {
@@ -99,6 +98,9 @@ async fn wait(duration: Duration) {
 #[tokio::test]
 async fn health_and_fees_tell_when_collections_fail() -> anyhow::Result<()> {
     let good = mempool(json!({"a": {"weight": 400, "fees": {"base": 0.00001}}}));
+    let silent: NodeSays =
+        Arc::new(|_| ResponseTemplate::new(200).set_delay(Duration::from_secs(60)));
+    let refusal: NodeSays = Arc::new(|_| ResponseTemplate::new(401));
     // Three intervals, but never less than 90 seconds
     for (interval, limit) in [(1, 90), (40, 120)] {
         let server = Server::new(Duration::from_secs(interval)).await?;
@@ -114,9 +116,9 @@ async fn health_and_fees_tell_when_collections_fail() -> anyhow::Result<()> {
         assert_eq!(unknown.get("network"), None);
 
         for (bad, reason) in [
-            (good.clone().set_delay(Duration::from_secs(60)), "in time"),
-            (ResponseTemplate::new(401), "refused the credentials"),
-            (mempool(json!({"a": {}})), "entries that can't be read"),
+            (silent.clone(), "in time"),
+            (refusal.clone(), "refused the credentials"),
+            (mempool(json!({"new": {}})), "entries that can't be read"),
             (mempool_on("signet", json!({})), "on another network"),
         ] {
             server.collect(&good).await;
