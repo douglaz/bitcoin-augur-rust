@@ -8,7 +8,7 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0, a new min
 
 ### Fixed
 
-- 0.1.0 asked the node for the details of the whole mempool every time. A node with a full mempool and many RPC threads kept more and more memory for these answers, until the system stopped it. Now the server lists the transactions and asks for the details of new ones only. In a test with 117,000 transactions and 64 threads, the node behind 0.1.0 used up 8 GB in 14 minutes. Behind this version it levelled off near 1.5 GB, over as many collections as there are in a day.
+- 0.1.0 asked the node for the details of the whole mempool every time. A node with a full mempool and many RPC threads kept more and more memory for these answers, until the system stopped it. Now the server lists the transactions and asks for the details of new ones only. In a test with 117,000 transactions and 64 threads, the node behind 0.1.0 used up 8 GB in 14 minutes. Behind this version it used less than 1.7 GB after as many collections as there are in a day. In the second half of the test it still grew, by about 0.3 GB per day's worth of collections.
 
 ### New
 
