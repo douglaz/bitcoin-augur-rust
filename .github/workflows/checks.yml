@@ -80,7 +80,8 @@ jobs:
         run: nix develop .#lean -c formal/check.sh
 
   binary:
-    name: Static binary and image
+    # Master requires the four checks by name.
+    name: Static binary
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
