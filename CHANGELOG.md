@@ -2,6 +2,11 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0, a new minor version may need changes from its users.
 
+## Unreleased
+
+- Answers with fees name their `network`, such as `main` or `signet`, once the server knows it. A wallet can then refuse fees of
+  another one.
+
 ## 0.1.0
 
 The first release: a server that estimates Bitcoin fees from the mempool history of a Bitcoin Core node, and the library it uses.

@@ -20,7 +20,7 @@ pub async fn get_fees(
         debug!("No fee estimates available yet");
         ApiError::ServiceUnavailable("No fee estimates available yet".to_string())
     })?;
-    let response = transform_fee_estimate(estimate, stale);
+    let response = transform_fee_estimate(estimate, collector.network(), stale);
     debug!(
         "Returning fee estimates with {count} targets",
         count = response.estimates.len()
@@ -53,7 +53,7 @@ pub async fn get_fee_for_target(
     let was_stale = collector.problem().await.is_some();
     let estimate = collector.get_estimate_for_blocks(num_blocks).await?;
     let stale = was_stale || collector.problem().await.is_some();
-    let response = transform_fee_estimate(estimate, stale);
+    let response = transform_fee_estimate(estimate, collector.network(), stale);
     debug!(
         "Returning fee estimates with {} targets",
         response.estimates.len()

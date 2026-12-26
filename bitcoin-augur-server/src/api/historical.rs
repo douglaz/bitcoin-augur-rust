@@ -44,5 +44,9 @@ pub async fn get_historical_fee(
             "No historical data available for the requested timestamp".to_string(),
         ));
     }
-    Ok(Json(transform_fee_estimate(estimate, false)))
+    Ok(Json(transform_fee_estimate(
+        estimate,
+        collector.network(),
+        false,
+    )))
 }
