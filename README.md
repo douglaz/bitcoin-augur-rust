@@ -15,7 +15,7 @@ that the quotes are the ones Block's method gives, not that the method predicts 
 Download the server for `x86_64` Linux. It is one file that needs no others:
 
 ```sh
-version=0.1.0
+version=0.2.0
 release=https://github.com/douglaz/bitcoin-augur-rust/releases/download/v$version
 curl --fail --fail-early --location --remote-name-all "$release/bitcoin-augur-server-$version-x86_64-linux" "$release/SHA256SUMS" &&
 sha256sum --check SHA256SUMS &&
@@ -31,7 +31,7 @@ Try it without a node. Test mode invents a small mempool and keeps it apart, in 
 Or do the same with the container image, which holds the same file and nothing else:
 
 ```sh
-docker run --rm --name augur --publish 127.0.0.1:8080:8080 ghcr.io/douglaz/bitcoin-augur-rust:0.1.0 --test-mode
+docker run --rm --name augur --publish 127.0.0.1:8080:8080 ghcr.io/douglaz/bitcoin-augur-rust:0.2.0 --test-mode
 ```
 
 In another terminal:
@@ -73,7 +73,7 @@ With [Nix](https://nixos.org/download/) and its flakes you get the very file of 
 `SHA256SUMS`:
 
 ```sh
-nix build github:douglaz/bitcoin-augur-rust/v0.1.0#bitcoin-augur-server
+nix build github:douglaz/bitcoin-augur-rust/v0.2.0#bitcoin-augur-server
 sha256sum result/bin/bitcoin-augur-server
 ```
 
@@ -98,6 +98,7 @@ cargo build --release --locked
 ```json
 {
   "mempool_update_time": "2026-08-30T12:00:00.000Z",
+  "network": "main",
   "estimates": {
     "6": { "probabilities": { "0.05": { "fee_rate": 2.5 }, "0.95": { "fee_rate": 12.3 } } }
   }
@@ -115,7 +116,7 @@ Fee rates are in sat/vB. [The API guide](docs/api.md) has the details and the er
 
 ```toml
 [dependencies]
-bitcoin-augur = { git = "https://github.com/douglaz/bitcoin-augur-rust", tag = "v0.1.0" }
+bitcoin-augur = { git = "https://github.com/douglaz/bitcoin-augur-rust", tag = "v0.2.0" }
 jiff = "1"
 ```
 
