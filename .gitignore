@@ -26,6 +26,7 @@ Thumbs.db
 # Test data
 *.json
 mempool_data/
+mempool_data_test/
 
 # Benchmarks
 /target/criterion/

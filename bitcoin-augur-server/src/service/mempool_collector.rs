@@ -1,5 +1,5 @@
 use bitcoin_augur::{AugurError, FeeEstimate, FeeEstimator, MempoolSnapshot};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use std::sync::Arc;
 use thiserror::Error;
 use tokio::sync::{RwLock, Semaphore};
@@ -11,7 +11,7 @@ use crate::bitcoin::{BitcoinClient, BitcoinRpc, RpcError};
 use crate::persistence::{compact, PersistenceError, SnapshotStore};
 
 /// The estimator looks at the last 24 hours.
-const HISTORY: chrono::Duration = chrono::Duration::hours(24);
+const HISTORY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Fees for a target that are calculated at the same time, each on one CPU.
 const MAX_CALCULATIONS: usize = 8;
@@ -111,7 +111,8 @@ impl MempoolCollector {
         let (height, transactions) = self.bitcoin_client.get_height_and_mempool().await?;
         let this = self.clone();
         spawn_blocking(move || {
-            let snapshot = MempoolSnapshot::from_transactions(transactions, height, Utc::now());
+            let snapshot =
+                MempoolSnapshot::from_transactions(transactions, height, Timestamp::now());
             this.record(snapshot)
         })
         .await?
@@ -150,7 +151,7 @@ impl MempoolCollector {
     pub async fn load_history(self: &Arc<Self>, estimate: bool) -> Result<(), CollectorError> {
         let this = self.clone();
         spawn_blocking(move || {
-            let now = Utc::now();
+            let now = Timestamp::now();
             let snapshots = this.snapshot_store.get_snapshots(now - HISTORY, now)?;
             info!("Loaded {count} snapshots", count = snapshots.len());
             if estimate && !snapshots.is_empty() {
@@ -209,7 +210,7 @@ impl MempoolCollector {
     /// Gets fee estimate for a time in the past, from the 24 hours before it
     pub async fn get_estimate_for_time(
         self: &Arc<Self>,
-        time: DateTime<Utc>,
+        time: Timestamp,
     ) -> Result<FeeEstimate, CollectorError> {
         self.limited(&self.history_reads, move |this| {
             let snapshots = this.snapshot_store.get_snapshots(time - HISTORY, time)?;
@@ -255,6 +256,7 @@ impl MempoolCollector {
 mod tests {
     use super::*;
     use crate::bitcoin::MockBitcoinClient;
+    use jiff::SignedDuration;
     use tempfile::TempDir;
 
     fn collector() -> (Arc<MempoolCollector>, TempDir) {
@@ -272,7 +274,7 @@ mod tests {
     async fn requests_beyond_the_limit_are_refused() {
         let (collector, _dir) = collector();
         let target = || collector.get_estimate_for_blocks(6.0);
-        let past = || collector.get_estimate_for_time(Utc::now());
+        let past = || collector.get_estimate_for_time(Timestamp::now());
         for (limit, count) in [
             (&collector.calculations, MAX_CALCULATIONS),
             (&collector.history_reads, MAX_HISTORY_READS),
@@ -298,14 +300,56 @@ mod tests {
     #[test]
     fn the_history_is_the_day_before_the_newest_snapshot() {
         let (collector, _dir) = collector();
-        let now = Utc::now();
+        let now = Timestamp::now();
         // The last step is a clock that is set back.
         for (hours, expected) in [(-26, 1), (-20, 2), (-1, 2), (1, 3), (0, 3)] {
-            let time = now + chrono::Duration::hours(hours);
+            let time = now + SignedDuration::from_hours(hours);
             collector.record(MempoolSnapshot::empty(1, time)).unwrap();
             let history = collector.history.blocking_read();
             assert_eq!(history.len(), expected, "{hours}");
             assert_eq!(history.last().unwrap().timestamp, time);
         }
+    }
+
+    #[tokio::test]
+    async fn stored_fees_are_only_served_when_asked_for_and_there() {
+        for (stored, asked) in [(false, true), (true, false), (true, true)] {
+            let (collector, _dir) = collector();
+            if stored {
+                let snapshot = MempoolSnapshot::empty(1, Timestamp::now());
+                collector.snapshot_store.save_snapshot(&snapshot).unwrap();
+            }
+            collector.load_history(asked).await.unwrap();
+            let estimate = collector.get_latest_estimate().await;
+            assert_eq!(estimate.is_some(), stored && asked, "{stored} {asked}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fees_are_too_old_after_exactly_three_intervals() {
+        let (collector, _dir) = collector();
+        collector.collect().await;
+        tokio::time::advance(Duration::from_millis(89_999)).await;
+        assert_eq!(collector.problem().await, None);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert!(collector.problem().await.is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn old_snapshots_are_deleted_once_a_day() {
+        let (collector, _dir) = collector();
+        let time = Timestamp::now() - HISTORY * 40;
+        let store = &collector.snapshot_store;
+        let save = || store.save_snapshot(&MempoolSnapshot::empty(1, time));
+        let left = || store.get_snapshots(time, time).unwrap().len();
+        save().unwrap();
+        tokio::spawn(collector.clone().run_cleanup(30));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(left(), 0);
+        save().unwrap();
+        tokio::time::sleep(Duration::from_secs(23 * 60 * 60)).await;
+        assert_eq!(left(), 1);
+        tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+        assert_eq!(left(), 0);
     }
 }

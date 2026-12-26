@@ -1,5 +1,5 @@
 use bitcoin_augur::MempoolSnapshot;
-use chrono::{DateTime, Utc};
+use jiff::{civil::Date, tz::Offset, Span, Timestamp, ToSpan};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -45,7 +45,7 @@ impl SnapshotStore {
         let file_path = date_dir.join(format!(
             "{height}_{timestamp}.json",
             height = snapshot.block_height,
-            timestamp = snapshot.timestamp.timestamp()
+            timestamp = snapshot.timestamp.as_second()
         ));
 
         // Write under another name first, so that a crash never leaves half a snapshot.
@@ -64,15 +64,16 @@ impl SnapshotStore {
     /// logged and left out.
     pub fn get_snapshots(
         &self,
-        start: DateTime<Utc>,
-        end: DateTime<Utc>,
+        start: Timestamp,
+        end: Timestamp,
     ) -> Result<Vec<MempoolSnapshot>, PersistenceError> {
         let mut snapshots = Vec::new();
 
-        for date in start.date_naive().iter_days() {
-            if date > end.date_naive() {
-                break;
-            }
+        let last_date = utc_date(end);
+        for date in utc_date(start)
+            .series(1.day())
+            .take_while(|date| *date <= last_date)
+        {
             let date_dir = self.data_dir.join(date.to_string());
             if !date_dir.is_dir() {
                 continue;
@@ -83,7 +84,7 @@ impl SnapshotStore {
                     .extension()
                     .is_some_and(|extension| extension == "json")
                     && Self::extract_timestamp_from_filename(&path)
-                        .is_some_and(|t| (start.timestamp()..=end.timestamp()).contains(&t));
+                        .is_some_and(|t| (start.as_second()..=end.as_second()).contains(&t));
                 if in_range {
                     match Self::read_snapshot(&path) {
                         Ok(snapshot) => snapshots.push(snapshot),
@@ -105,8 +106,8 @@ impl SnapshotStore {
         Ok(snapshots)
     }
 
-    fn date_dir(&self, time: DateTime<Utc>) -> PathBuf {
-        self.data_dir.join(time.date_naive().to_string())
+    fn date_dir(&self, time: Timestamp) -> PathBuf {
+        self.data_dir.join(utc_date(time).to_string())
     }
 
     fn read_snapshot(path: &Path) -> Result<MempoolSnapshot, PersistenceError> {
@@ -115,8 +116,10 @@ impl SnapshotStore {
 
     /// Cleans up old snapshots older than the specified number of days
     pub fn cleanup_old_snapshots(&self, days_to_keep: i64) -> Result<usize, PersistenceError> {
-        let Some(cutoff_date) = chrono::Duration::try_days(days_to_keep)
-            .and_then(|days| Utc::now().date_naive().checked_sub_signed(days))
+        let Some(cutoff_date) = Span::new()
+            .try_days(days_to_keep)
+            .and_then(|days| utc_date(Timestamp::now()).checked_sub(days))
+            .ok()
         else {
             // Longer than any calendar
             return Ok(0);
@@ -130,7 +133,7 @@ impl SnapshotStore {
             if path.is_dir() {
                 // Parse directory name as date
                 if let Some(dir_name) = path.file_name().and_then(|n| n.to_str()) {
-                    if let Ok(dir_date) = chrono::NaiveDate::parse_from_str(dir_name, "%Y-%m-%d") {
+                    if let Ok(dir_date) = Date::strptime("%Y-%m-%d", dir_name) {
                         if dir_date < cutoff_date {
                             // Delete old directory
                             fs::remove_dir_all(&path)?;
@@ -158,6 +161,10 @@ impl SnapshotStore {
     }
 }
 
+fn utc_date(time: Timestamp) -> Date {
+    Offset::UTC.to_datetime(time).date()
+}
+
 /// Rebuilds the map from its sorted entries, which fills its nodes completely. Filled one by one
 /// they stay about half empty, and a day has thousands of snapshots.
 pub(crate) fn compact(mut snapshot: MempoolSnapshot) -> MempoolSnapshot {
@@ -168,7 +175,7 @@ pub(crate) fn compact(mut snapshot: MempoolSnapshot) -> MempoolSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{Duration, TimeZone};
+    use jiff::SignedDuration;
     use pretty_assertions::assert_eq;
     use tempfile::TempDir;
 
@@ -177,9 +184,15 @@ mod tests {
         (SnapshotStore::new(dir.path()).unwrap(), dir)
     }
 
-    fn snapshot(block_height: u32, timestamp: DateTime<Utc>) -> MempoolSnapshot {
+    fn snapshot(block_height: u32, timestamp: Timestamp) -> MempoolSnapshot {
         MempoolSnapshot::new(block_height, timestamp, [(-5, 700), (230, 400)].into())
     }
+
+    fn time(text: &str) -> Timestamp {
+        text.parse().unwrap()
+    }
+
+    const DAY: SignedDuration = SignedDuration::from_hours(24);
 
     fn heights(snapshots: Vec<MempoolSnapshot>) -> Vec<u32> {
         snapshots.iter().map(|s| s.block_height).collect()
@@ -188,19 +201,21 @@ mod tests {
     #[test]
     fn snapshots_are_stored_and_read_by_utc_date() {
         let (store, dir) = store();
-        let midnight = Utc.with_ymd_and_hms(2026, 6, 15, 0, 0, 0).unwrap();
+        let midnight = time("2026-06-15T00:00:00Z");
         // The day boundary of every timezone lies within these two days.
         for hour in (-24..24).rev() {
-            let time = midnight + Duration::hours(hour);
+            let time = midnight + SignedDuration::from_hours(hour);
             store
                 .save_snapshot(&snapshot((100 + hour) as u32, time))
                 .unwrap();
         }
+        // The hours before and after midnight, which are one local date west and east of UTC
         assert!(dir.path().join("2026-06-14/99_1781478000.json").is_file());
+        assert!(dir.path().join("2026-06-15/100_1781481600.json").is_file());
         for hour in -24..23 {
-            let start = midnight + Duration::hours(hour);
+            let start = midnight + SignedDuration::from_hours(hour);
             let read = store
-                .get_snapshots(start, start + Duration::hours(1))
+                .get_snapshots(start, start + SignedDuration::from_hours(1))
                 .unwrap();
             let first = (100 + hour) as u32;
             assert_eq!(heights(read), [first, first + 1]);
@@ -210,11 +225,11 @@ mod tests {
     #[test]
     fn unreadable_files_are_skipped() {
         let (store, dir) = store();
-        let time = Utc.with_ymd_and_hms(2026, 6, 15, 12, 0, 0).unwrap();
+        let time = time("2026-06-15T12:00:00Z");
         store.save_snapshot(&snapshot(100, time)).unwrap();
         let day = dir.path().join("2026-06-15");
-        let whole = fs::read(day.join(format!("100_{}.json", time.timestamp()))).unwrap();
-        let name = |height: u32| day.join(format!("{height}_{}.json", time.timestamp()));
+        let whole = fs::read(day.join(format!("100_{}.json", time.as_second()))).unwrap();
+        let name = |height: u32| day.join(format!("{height}_{}.json", time.as_second()));
         fs::write(name(101), &whole[..whole.len() / 2]).unwrap();
         fs::write(name(102), "").unwrap();
         fs::write(name(103), b"\xff\xfe").unwrap();
@@ -222,18 +237,18 @@ mod tests {
         fs::write(day.join(format!("105_{}.json", i64::MAX)), &whole).unwrap();
         fs::write(day.join("notes.json"), "{}").unwrap();
         fs::write(name(106).with_extension("json.tmp"), &whole).unwrap();
-        let read = store.get_snapshots(time - Duration::days(1), time).unwrap();
+        let read = store.get_snapshots(time - DAY, time).unwrap();
         assert_eq!(heights(read), [100]);
     }
 
     #[test]
     fn saving_never_changes_a_file_in_place() {
         let (store, dir) = store();
-        let time = Utc.with_ymd_and_hms(2026, 6, 15, 12, 0, 0).unwrap();
+        let time = time("2026-06-15T12:00:00Z");
         store.save_snapshot(&snapshot(100, time)).unwrap();
         let day = dir.path().join("2026-06-15");
         let (path, link) = (
-            day.join(format!("100_{}.json", time.timestamp())),
+            day.join(format!("100_{}.json", time.as_second())),
             day.join("link"),
         );
         fs::hard_link(&path, &link).unwrap();
@@ -262,10 +277,10 @@ mod tests {
   }
 }"#;
         fs::write(day.join("850000_1776427200.json"), old).unwrap();
-        let time = Utc.with_ymd_and_hms(2026, 4, 17, 12, 0, 0).unwrap();
+        let time = time("2026-04-17T12:00:00Z");
         let read = store.get_snapshots(time, time).unwrap();
         assert_eq!(read.len(), 1);
-        assert_eq!(read[0].timestamp.timestamp_subsec_nanos(), 123_456_789);
+        assert_eq!(read[0].timestamp.subsec_nanosecond(), 123_456_789);
         assert_eq!(
             read[0].bucketed_weights,
             [(-230, 2000), (0, 4000), (1612, 400)].into()
@@ -275,16 +290,16 @@ mod tests {
     #[test]
     fn cleanup_removes_only_old_dates() {
         let (store, dir) = store();
-        let now = Utc::now();
-        for days in [0, 1, 4, 40] {
+        let now = Timestamp::now();
+        for days in [0, 2, 3, 4, 40] {
             store
-                .save_snapshot(&snapshot(100, now - Duration::days(days)))
+                .save_snapshot(&snapshot(days as u32, now - DAY * days))
                 .unwrap();
         }
         fs::create_dir(dir.path().join("not-a-date")).unwrap();
-        assert_eq!(store.cleanup_old_snapshots(2).unwrap(), 2);
-        let left = store.get_snapshots(now - Duration::days(50), now).unwrap();
-        assert_eq!(left.len(), 2);
+        assert_eq!(store.cleanup_old_snapshots(2).unwrap(), 3);
+        let left = store.get_snapshots(now - DAY * 50, now).unwrap();
+        assert_eq!(heights(left), [2, 0]);
         assert_eq!(store.cleanup_old_snapshots(i64::MAX).unwrap(), 0);
         assert!(dir.path().join("not-a-date").exists());
     }

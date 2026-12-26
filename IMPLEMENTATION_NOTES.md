@@ -1,12 +1,8 @@
-# Bitcoin Augur Rust Implementation Notes
+# Implementation notes
 
-This document describes the implementation details, design decisions, and any differences between the Rust implementation and the Kotlin reference implementation.
-
-## Overview
-
-Bitcoin Augur Rust is a port of Block's Kotlin library that estimates Bitcoin fees from mempool history. The target is
-Augur 0.3.3: for the same snapshots and settings, every quoted fee equals Block's, except where the next section says
-otherwise.
+This is a Rust version of [Block's Kotlin library](https://github.com/block/bitcoin-augur) that estimates Bitcoin fees from
+mempool history. The target is Augur 0.3.3: for the same snapshots and settings, every quoted fee equals Block's, except where
+the next section says otherwise. Neither version has been tested here against real confirmations.
 
 ## Differences from Augur 0.3.3
 
@@ -50,7 +46,7 @@ because fewer expected blocks never lower the simulated fee, so the step is gone
 1.0 and 0.1 sat/vB, and the script that records them. The library must match every one within 1e-9, and the server must
 serve them over HTTP. `bitcoin-augur/tests/limits.rs` covers what is refused or withheld.
 
-## Implementation Details
+## The method
 
 ### Expected blocks
 For a target and a confidence level, the largest k is used with `P(X >= k) >= confidence`, where X follows
@@ -72,58 +68,13 @@ exact arithmetic, which is [proved](formal/README.md).
 - Conversion: 1 vByte = 4 weight units
 - Block capacity: 4,000,000 weight units
 
-## Migration Guide from Kotlin
+## Coming from Kotlin
 
-For users migrating from the Kotlin implementation:
+| Kotlin | Rust |
+|---|---|
+| `FeeEstimator(probabilities, targets, shortWindow, longWindow)` | `FeeEstimator::with_config(probabilities, targets, short_window, long_window)?` |
+| `estimator.calculateEstimates(snapshots, 6.0)` | `estimator.calculate_estimates(&snapshots, Some(6.0))?` |
+| `estimate.getFeeRate(6, 0.95)` | `estimate.get_fee_rate(6, 0.95)` |
+| `java.time.Instant`, `java.time.Duration` | `jiff::Timestamp`, `std::time::Duration` |
 
-### API Differences
-- Rust uses `Result<T, E>` for error handling instead of exceptions
-- Method names follow Rust conventions (snake_case)
-- Configuration is done through builder pattern or `with_config` constructor
-
-### Example Migration
-
-Kotlin:
-```kotlin
-val estimator = FeeEstimator(probabilities, targets)
-val estimates = estimator.calculateEstimates(snapshots, numOfBlocks)
-val feeRate = estimates.getFeeRate(6, 0.95)
-```
-
-Rust:
-```rust
-let estimator = FeeEstimator::with_config(probabilities, targets, window, max_age)?;
-let estimates = estimator.calculate_estimates(&snapshots, Some(num_blocks))?;
-let fee_rate = estimates.get_fee_rate(6, 0.95);
-```
-
-## Performance Characteristics
-
-The Rust implementation offers several performance advantages:
-- Zero-cost abstractions and no garbage collection
-- Efficient memory layout with contiguous arrays
-- Compile-time optimization of mathematical operations
-- Parallel test execution for faster validation
-
-## Future Improvements
-
-Areas for potential enhancement:
-1. Add benchmarks comparing performance with Kotlin
-2. Implement streaming/incremental snapshot processing
-3. Add WebAssembly support for browser usage
-4. Optimize for embedded systems with `no_std` support
-
-## Contributing
-
-When contributing to this implementation:
-1. Ensure all existing tests pass
-2. Add tests for any new functionality
-3. Document any intentional deviations from Kotlin
-4. Run `cargo fmt` and `cargo clippy` before committing
-5. Update this document with any implementation changes
-
-## References
-
-- Original Kotlin implementation: [bitcoin-augur](https://github.com/bitcoin-augur/augur)
-- Rust implementation: [bitcoin-augur-rust](https://github.com/douglaz/bitcoin-augur-rust)
-- Bitcoin weight units: [BIP-141](https://github.com/bitcoin/bips/blob/master/bip-0141.mediawiki)
+A setting that can't be used is a `Result` error in place of an exception.

@@ -1,43 +1,16 @@
-//! Bitcoin Augur - A Bitcoin fee estimation library
+//! Estimates Bitcoin transaction fees from the history of a mempool.
 //!
-//! This library provides accurate fee estimates by analyzing historical mempool data.
-//! It uses statistical modeling to predict confirmation times with various confidence levels.
+//! This is the method of Block's Augur 0.3.3: it measures how much weight arrives at each fee rate,
+//! and finds the lowest fee rate that gets mined in time at a given confidence. [`FeeEstimator`]
+//! does that for snapshots of a mempool, and its documentation has an example.
 //!
-//! # Features
-//! - Predictions based on historical mempool data and transaction inflows
-//! - Confidence-based fee rate estimates
-//! - Multiple confirmation targets (from 3 to 144 blocks)
-//!
-//! # Example
-//! ```no_run
-//! use bitcoin_augur::{FeeEstimator, MempoolSnapshot, MempoolTransaction};
-//! use chrono::Utc;
-//!
-//! // Initialize the estimator with default settings
-//! let fee_estimator = FeeEstimator::new();
-//!
-//! // Create a mempool snapshot from current transactions
-//! let transactions = vec![
-//!     MempoolTransaction::new(565, 1000),
-//!     MempoolTransaction::new(400, 800),
-//! ];
-//!
-//! let snapshot = MempoolSnapshot::from_transactions(
-//!     transactions,
-//!     850000,  // current block height
-//!     Utc::now(),
-//! );
-//!
-//! // Calculate fee estimates using historical snapshots
-//! let historical_snapshots = vec![snapshot]; // Would normally have 24 hours of data
-//! let fee_estimate = fee_estimator.calculate_estimates(&historical_snapshots, None)
-//!     .expect("Failed to calculate estimates");
-//!
-//! // Get fee rate for specific target and confidence
-//! if let Some(fee_rate) = fee_estimate.get_fee_rate(6, 0.95) {
-//!     println!("Recommended fee rate for 6 blocks at 95% confidence: {:.2} sat/vB", fee_rate);
-//! }
-//! ```
+//! The quotes equal those of Block's version, except where that can't be right. Whether
+//! transactions at these fees confirm in time has not been tested.
+
+/// The examples in the README are tested too.
+#[cfg(doctest)]
+#[doc = include_str!("../../README.md")]
+struct Readme;
 
 // Public modules
 pub mod error;

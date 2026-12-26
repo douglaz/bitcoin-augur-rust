@@ -50,9 +50,11 @@ Each has a proved counterexample.
 
 ## How to run it
 
-With Lean 4.35 (`lake` on the path; in this repository's dev shell use `env -u CC lake build`), `lake build` here checks every proof and builds the program. No other library is
-needed. With `cargo` as well, `./check.sh` does everything: it searches for banned terms, builds, compares with the recorded
-answers, and shows that the comparison notices a changed blend, buffer or final step.
+In the dev shell (`nix develop`), `lake build` here checks every proof and builds the program. No other library is needed.
+`./check.sh` does everything: it searches for banned terms, builds, compares with the recorded answers, and shows that the
+comparison notices a changed blend, buffer or final step.
+
+Outside the dev shell both need Lean 4.35, and `check.sh` needs `cargo`.
 
 ```sh
 SCENARIOS=/tmp/scenarios.tsv cargo test -p bitcoin-augur --test reference -- --ignored write_scenarios

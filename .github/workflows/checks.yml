@@ -1,0 +1,93 @@
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  schedule:
+    # New advisories appear without a change here
+    - cron: '0 6 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Every command also runs in the dev shell: `nix develop`. The smaller shells hold a part of its tools.
+jobs:
+  code:
+    name: Format, lints and tests
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # Smaller to keep and faster to build
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - name: Keep compiled dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: code-${{ runner.os }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'Cargo.toml') }}
+      - name: Format
+        run: nix develop .#rust -c cargo fmt --all -- --check
+      - name: Lints
+        run: nix develop .#rust -c cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Tests
+        run: nix develop .#rust -c cargo test --workspace --locked
+      - name: Tests in São Paulo time
+        run: TZ=America/Sao_Paulo nix develop .#rust -c cargo test --workspace --locked
+      - name: Tests in Tokyo time
+        run: TZ=Asia/Tokyo nix develop .#rust -c cargo test --workspace --locked
+
+  advisories:
+    name: Advisories and licences
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - name: Known vulnerabilities
+        run: nix develop .#advisories -c cargo audit
+      - name: Advisories, licences and sources
+        run: nix develop .#advisories -c cargo deny check
+
+  lean:
+    name: Proofs and recorded answers
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - name: Check the proofs and compare the model with the recorded answers
+        run: nix develop .#lean -c formal/check.sh
+
+  binary:
+    name: Static binary
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - name: Build, which fails unless the binary is static
+        run: nix build .#bitcoin-augur-server -L
+      - name: Run it
+        run: ./result/bin/bitcoin-augur-server --version

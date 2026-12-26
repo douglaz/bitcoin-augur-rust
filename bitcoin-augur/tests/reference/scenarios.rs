@@ -2,7 +2,7 @@
 //! `to_text`) and to this library, so nothing but the jar's answers has to be stored.
 
 use bitcoin_augur::{MempoolSnapshot, MempoolTransaction};
-use chrono::DateTime;
+use jiff::Timestamp;
 use std::fmt::Write;
 
 pub struct Scenario {
@@ -29,7 +29,7 @@ pub enum Pool {
 
 impl Snapshot {
     pub fn to_mempool_snapshot(&self) -> MempoolSnapshot {
-        let time = DateTime::from_timestamp_millis(self.time_ms).unwrap();
+        let time = Timestamp::from_millisecond(self.time_ms).unwrap();
         match &self.pool {
             Pool::Transactions(pool) => {
                 let transactions = pool.iter().map(|&(w, f)| MempoolTransaction::new(w, f));

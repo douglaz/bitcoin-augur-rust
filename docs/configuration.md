@@ -17,7 +17,7 @@ Each setting is taken from the first place that has it:
 | `bitcoin_rpc.cookie_file` | `--rpc-cookie-file` | see [Credentials](#credentials) |
 | `bitcoin_rpc.connect_timeout_secs` | `--rpc-connect-timeout-secs` | `10` |
 | `bitcoin_rpc.timeout_secs` | `--rpc-timeout-secs` | `120` |
-| `persistence.data_directory` | `--data-dir` | `mempool_data` |
+| `persistence.data_directory` | `--data-dir` | `mempool_data`, or `mempool_data_test` in test mode |
 | `persistence.cleanup_days` | `--cleanup-days` | `30` |
 | `persistence.init_from_store` | `--init-from-store` | `false` |
 | `collector.interval_ms` | `--interval-secs`, in seconds | `30000` |
@@ -32,11 +32,17 @@ The environment variable is `AUGUR_` and the key in capitals, with `_` for the d
 
 An empty value in the environment or the file counts as not set.
 
+In Kubernetes a service called `augur-server` sets `AUGUR_SERVER_PORT` to an address such as `tcp://10.0.0.1:8080`, and the
+server does not start with it. Set `enableServiceLinks: false` for the pod, use `--port`, or give the service another name.
+
 ## The file
 
 Name it with `--config` or `AUGUR_CONFIG`. Otherwise `augur.toml`, `augur.yaml` and `augur.json` in the working directory
 are read if they exist, and the last one wins. [`default.yaml`](../bitcoin-augur-server/config/default.yaml) holds all
 settings with their defaults.
+
+Put a user name, a password or a path in quotes when it looks like a number: YAML reads the password `1e5` as 100000. The
+server refuses such a value and names the setting.
 
 ## Settings that stop the start
 

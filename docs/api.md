@@ -1,0 +1,74 @@
+# HTTP API
+
+All answers are JSON, except the `OK` of `/health`. Fee rates are in sat/vB with up to four decimals, and times are in UTC.
+
+## `GET /fees`
+
+The latest fees for 3, 6, 9, 12, 18, 24, 36, 48, 72, 96 and 144 blocks, each at 5%, 20%, 50%, 80% and 95% confidence:
+
+```json
+{
+  "mempool_update_time": "2026-08-30T12:00:00.000Z",
+  "estimates": {
+    "6": {
+      "probabilities": {
+        "0.05": { "fee_rate": 2.5 },
+        "0.95": { "fee_rate": 12.3 }
+      }
+    }
+  }
+}
+```
+
+- `mempool_update_time` is the time of the newest snapshot the fees come from.
+- A target or a confidence without a quote is missing. A new server quotes nothing (`"estimates": {}`) until it has seen the
+  same block height twice, normally after the second collection.
+- `"stale": true` means that the fees are too old to trust, for the reason that `/health` gives. Otherwise the field is missing.
+
+Before there are any fees the answer is a `503` error.
+
+## `GET /fees/target/{blocks}`
+
+The fees for one target from 3 to 144 blocks, in the same format. Fractions such as `4.5` are allowed; the answer names the
+target without its fraction. Other numbers get a `400` error.
+
+A target asked for alone can cost more than the same one in `/fees`. There, a longer target never costs more than a shorter one.
+
+Eight of these are calculated at the same time. Beyond that the answer is a `503` error; try again.
+
+## `GET /historical_fee?timestamp={seconds}`
+
+The fees as they would have been quoted at a Unix time, from the snapshots stored in the 24 hours before it. The time must be
+in the last 365 days, and snapshots are deleted after 30 days unless `persistence.cleanup_days` says otherwise.
+
+Without a quote for that time the answer is a `404` error. Two of these are calculated at the same time. Beyond that the
+answer is a `503` error; try again.
+
+## `GET /health`
+
+`OK` when the fees can be trusted. Otherwise a `503` error with the reason:
+
+- before the first successful collection;
+- when none has succeeded for three collection intervals, or for 90 seconds if that is longer. A collection also fails while the
+  node is still syncing or loading its saved mempool, because its fees would be too low.
+
+## Errors
+
+```json
+{ "error": "bad_request", "message": "Invalid number of blocks: must be between 3 and 144" }
+```
+
+| Status | `error` | Cause |
+|---|---|---|
+| 400 | `bad_request` | a target or a time out of range |
+| 404 | `not_found` | no data for the time asked for |
+| 500 | `internal_error` | a fault in the server; its log has the details |
+| 503 | `service_unavailable` | no fees yet, fees that can't be trusted, or too many calculations at once |
+
+A value that is not a number, or a missing one, gets a `400` with plain text. An unknown path gets a `404` without a body.
+Messages never hold addresses, paths or credentials.
+
+## Access
+
+There is no login, and any website may read the API, because fee quotes are public data. Set
+[`server.host`](configuration.md#access) to `127.0.0.1` to keep it to the local machine.

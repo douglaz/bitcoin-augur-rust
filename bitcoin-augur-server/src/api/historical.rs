@@ -2,7 +2,7 @@ use axum::{
     extract::{Query, State},
     Json,
 };
-use chrono::{DateTime, Duration, Utc};
+use jiff::Timestamp;
 use serde::Deserialize;
 use std::sync::Arc;
 use tracing::debug;
@@ -10,6 +10,9 @@ use tracing::debug;
 use super::error::ApiError;
 use super::models::{transform_fee_estimate, FeeEstimateResponse};
 use crate::service::MempoolCollector;
+
+/// How far back a request may ask
+const MAX_AGE_SECS: i64 = 365 * 24 * 60 * 60;
 
 /// Query parameters for historical fee endpoint
 #[derive(Debug, Deserialize)]
@@ -26,14 +29,14 @@ pub async fn get_historical_fee(
     debug!("Received request for historical fee estimates at timestamp {timestamp}");
 
     let bad_request = |message: &str| Err(ApiError::BadRequest(message.to_string()));
-    let now = Utc::now();
-    let time = match DateTime::from_timestamp(timestamp, 0) {
-        Some(time) if time <= now => time,
-        _ => return bad_request("Timestamp cannot be in the future"),
-    };
-    if time < now - Duration::days(365) {
+    let now = Timestamp::now().as_second();
+    if timestamp < now - MAX_AGE_SECS {
         return bad_request("Timestamp is too far in the past (max 1 year)");
     }
+    let time = match Timestamp::from_second(timestamp) {
+        Ok(time) if timestamp <= now => time,
+        _ => return bad_request("Timestamp cannot be in the future"),
+    };
 
     let estimate = collector.get_estimate_for_time(time).await?;
     if estimate.estimates.is_empty() {

@@ -1,6 +1,5 @@
 [workspace]
-members = ["bitcoin-augur", "bitcoin-augur-server", "bitcoin-augur-regression-tests"]
-exclude = ["fuzz"]
+members = ["bitcoin-augur", "bitcoin-augur-server"]
 resolver = "2"
 
 [workspace.package]
@@ -8,20 +7,20 @@ version = "0.1.0"
 authors = ["Bitcoin Augur Contributors"]
 edition = "2021"
 license = "Apache-2.0"
-repository = "https://github.com/block/bitcoin-augur-rust"
-homepage = "https://github.com/block/bitcoin-augur-rust"
+repository = "https://github.com/douglaz/bitcoin-augur-rust"
+homepage = "https://github.com/douglaz/bitcoin-augur-rust"
 
 [workspace.dependencies]
 # Core dependencies
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
-chrono = { version = "0.4", features = ["serde"] }
+jiff = { version = "1", default-features = false, features = ["std", "serde"] }
 thiserror = "2.0"
 anyhow = "1.0"
 
 # Numerical and statistical
-ndarray = { version = "0.16", features = ["serde"] }
-statrs = "0.17"
+ndarray = "0.16"
+statrs = { version = "0.18", default-features = false }
 
 # Async runtime
 tokio = { version = "1.47", features = ["full"] }
@@ -34,7 +33,6 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 
 # Configuration
 config = { version = "0.14", features = ["yaml"] }
-serde_yaml = "0.9"
 
 # Logging
 tracing = "0.1"
@@ -43,9 +41,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 # Testing
 proptest = "1.8"
 criterion = { version = "0.5", features = ["html_reports"] }
-
-# For static builds
-openssl = { version = "0.10", features = ["vendored"] }
 
 [profile.release]
 opt-level = 3

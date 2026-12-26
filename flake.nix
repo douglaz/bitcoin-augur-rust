@@ -8,9 +8,11 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     flake-utils.url = "github:numtide/flake-utils";
+    # Only for the advisory check and Lean, which must be recent. The binary and the image use nixpkgs.
+    nixpkgs-checks.url = "github:NixOS/nixpkgs/nixos-unstable";
   };
 
-  outputs = { self, nixpkgs, rust-overlay, flake-utils, ... }:
+  outputs = { nixpkgs, rust-overlay, flake-utils, nixpkgs-checks, ... }:
     flake-utils.lib.eachDefaultSystem (system:
       let
         pkgs = import nixpkgs {
@@ -18,73 +20,62 @@
           overlays = [ (import rust-overlay) ];
         };
 
-        rustToolchain = pkgs.rust-bin.stable.latest.default.override {
-          extensions = [ "rust-src" "rust-analyzer" ];
-          targets = [ "x86_64-unknown-linux-musl" ];
-        };
-
         # Minimal toolchain for building (no docs, analyzer, or src)
         rustToolchainMinimal = pkgs.rust-bin.stable.latest.minimal.override {
           targets = [ "x86_64-unknown-linux-musl" ];
         };
 
+        checks = import nixpkgs-checks { inherit system; };
+
+        muslCc = "${pkgs.pkgsStatic.stdenv.cc}/bin/${pkgs.pkgsStatic.stdenv.cc.targetPrefix}cc";
+
+        rustWith = extensions: pkgs.rust-bin.stable.latest.minimal.override {
+          extensions = [ "clippy" "rustfmt" ] ++ extensions;
+          targets = [ "x86_64-unknown-linux-musl" ];
+        };
+
+        # Only a build for the musl target uses these.
+        muslSettings = {
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER = muslCc;
+          CC_x86_64_unknown_linux_musl = muslCc;
+        };
+
+        # Lean's runtime only links with the C++ library it was built with, not with the first `cc`.
+        leanSettings.LEAN_CC = "${checks.stdenv.cc}/bin/cc";
+
       in
       {
-        devShells.default = pkgs.mkShell {
-          packages = with pkgs; [
-            bashInteractive
-            rustToolchain
-            pkg-config
-            pkgsStatic.stdenv.cc
-            cargo-edit
-            cargo-watch
-            cargo-audit
-            cargo-deny
-            cargo-outdated
-            cargo-tarpaulin
-            git
-            just
-            bacon
-            tokio-console
-            # For integration testing with Kotlin/Java reference implementation
-            jdk17
-            gradle
-          ];
-
-          # Musl target configuration using pkgsStatic
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER = "${pkgs.pkgsStatic.stdenv.cc}/bin/${pkgs.pkgsStatic.stdenv.cc.targetPrefix}cc";
-          CC_x86_64_unknown_linux_musl = "${pkgs.pkgsStatic.stdenv.cc}/bin/${pkgs.pkgsStatic.stdenv.cc.targetPrefix}cc";
-          
-          shellHook = ''
-            echo "Bitcoin Augur Rust Development Environment"
-            echo "=========================================="
-            echo ""
-            echo "Available commands:"
-            echo "  cargo build                                      # Build for musl target"
-            echo "  cargo build --release                            # Build optimized for musl"
-            echo "  cargo test                                       # Run tests"
-            echo "  cargo bench                                      # Run benchmarks"
-            echo "  cargo tarpaulin                                  # Generate code coverage report"
-            echo ""
-            echo "Rust version: $(rustc --version)"
-            echo "Default target: x86_64-unknown-linux-musl"
-            echo ""
-            
-            # Automatically configure Git hooks for code quality
-            if [ -d .git ] && [ -d .githooks ]; then
-              current_hooks_path=$(git config core.hooksPath || echo "")
-              if [ "$current_hooks_path" != ".githooks" ]; then
-                echo "📎 Setting up Git hooks for code quality checks..."
+        devShells = {
+          # Everything that .github/workflows/checks.yml runs, and tools for development
+          default = pkgs.mkShell (muslSettings // leanSettings // {
+            packages = with pkgs; [
+              (rustWith [ "rust-src" "rust-analyzer" ])
+              checks.cargo-audit
+              checks.cargo-deny
+              checks.lean4
+              bashInteractive
+              git
+              cargo-edit
+              cargo-outdated
+              # For bitcoin-augur/tests/reference/regenerate.sh
+              curl
+              jdk17_headless
+            ];
+            shellHook = ''
+              if [ -d .git ] && [ -d .githooks ] && [ "$(git config core.hooksPath)" != .githooks ]; then
                 git config core.hooksPath .githooks
-                echo "✅ Git hooks configured automatically!"
-                echo "   • pre-commit: Checks code formatting"
-                echo "   • pre-push: Runs formatting, clippy, and checks for outdated dependencies"
-                echo ""
-                echo "To disable: git config --unset core.hooksPath"
-                echo ""
+                echo "Git hooks are on: format before a commit, format and lints before a push."
+                echo "To turn them off: git config --unset core.hooksPath"
               fi
-            fi
-          '';
+            '';
+          });
+
+          # Parts of the default shell, so that a job in the workflow downloads only what it needs
+          rust = pkgs.mkShell (muslSettings // { packages = [ (rustWith [ ]) ]; });
+          advisories = pkgs.mkShellNoCC {
+            packages = [ rustToolchainMinimal checks.cargo-audit checks.cargo-deny ];
+          };
+          lean = pkgs.mkShell (leanSettings // { packages = [ rustToolchainMinimal checks.lean4 ]; });
         };
 
         # Package definitions
@@ -137,12 +128,13 @@
             
             doCheck = false; # Tests don't work well with static linking
             
-            # Verify the binary is statically linked
+            # A static binary has no program interpreter.
             postInstall = ''
-              echo "Checking if binary is statically linked..."
-              file $out/bin/bitcoin-augur-server || true
-              # Strip the binary to reduce size
-              ${pkgs.binutils}/bin/strip $out/bin/bitcoin-augur-server || true
+              headers=$(${pkgs.binutils}/bin/readelf --program-headers $out/bin/bitcoin-augur-server)
+              if grep INTERP <<< "$headers"; then
+                echo "The binary is not static"
+                exit 1
+              fi
             '';
           };
           
@@ -201,8 +193,8 @@
                 "org.opencontainers.image.title" = "Bitcoin Augur Server";
                 "org.opencontainers.image.description" = "Statistical Bitcoin fee estimation service";
                 "org.opencontainers.image.vendor" = "Bitcoin Augur";
-                "org.opencontainers.image.source" = "https://github.com/${self.owner or "bitcoin-augur"}/${self.repo or "bitcoin-augur-rust"}";
-                "org.opencontainers.image.documentation" = "https://github.com/${self.owner or "bitcoin-augur"}/${self.repo or "bitcoin-augur-rust"}#readme";
+                "org.opencontainers.image.source" = "https://github.com/douglaz/bitcoin-augur-rust";
+                "org.opencontainers.image.documentation" = "https://github.com/douglaz/bitcoin-augur-rust#readme";
               };
               Healthcheck = {
                 Test = [ "CMD" "${pkgs.curl}/bin/curl" "-f" "http://localhost:8080/health" ];
