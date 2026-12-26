@@ -8,10 +8,10 @@ work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
 
 banned='sorry|admit|axiom|native_decide|implemented_by|extern|csimp|unsafe|opaque|skipKernelTC'
-if grep -rnwE "$banned" "$here" --include='*.lean' --exclude-dir=.lake; then
-  echo "A banned term is in the proofs." >&2
-  exit 1
-fi
+scan=0
+grep -rnwE "$banned" "$here" --include='*.lean' --exclude-dir=.lake || scan=$?
+# 1 means that grep read everything and found nothing.
+[ $scan = 1 ] || { echo "A banned term is in the proofs, or they can't be searched." >&2; exit 1; }
 echo "No banned terms."
 
 cd "$here/.."
@@ -20,7 +20,8 @@ SCENARIOS="$work/scenarios.tsv" cargo test --quiet --locked -p bitcoin-augur --t
 (cd "$here" && lake build)
 wait "$scenarios"
 "$here/.lake/build/bin/augur" check "$work/scenarios.tsv" "$answers"
-"$here/.lake/build/bin/augur" withheld "$work/scenarios.tsv" | cmp - "$(dirname "$answers")/withheld.tsv"
+"$here/.lake/build/bin/augur" withheld "$work/scenarios.tsv" > "$work/withheld.tsv"
+cmp "$work/withheld.tsv" "$(dirname "$answers")/withheld.tsv"
 echo "The withheld quotes are the committed ones."
 
 # broken NAME OLD NEW: with OLD replaced by NEW in the model, the program must disagree with the recorded answers.
