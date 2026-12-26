@@ -2,15 +2,22 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0, a new minor version may need changes from its users.
 
-## Unreleased
+## 0.2.0
 
-- **The Bitcoin node needs much less memory.** 0.1.0 asked for the details of the whole mempool every time. With a full mempool a
-  node could keep more than 200 MB for each of its RPC threads, until the system stopped it. Now the server lists the transactions and
-  asks for the details of new ones only. A node that limits this user with `rpcwhitelist` must now allow
-  `getmempoolentry` too.
-- `bitcoin_rpc.timeout_secs` limits all requests of a collection together.
-- Answers with fees name their `network`, such as `main` or `signet`, once the server knows it. A wallet can then refuse fees of
-  another one.
+**Update if you run 0.1.0 against a node with a memory limit.** 0.1.0 can make a Bitcoin node run out of memory.
+
+### Fixed
+
+- 0.1.0 asked the node for the details of the whole mempool every time. A node with a full mempool and many RPC threads kept more and more memory for these answers, until the system stopped it. Now the server lists the transactions and asks for the details of new ones only. In a test with 117,000 transactions and 64 threads, the node behind 0.1.0 used up 8 GB in 14 minutes. Behind this version it levelled off near 1.5 GB, over as many collections as there are in a day.
+
+### New
+
+- Answers with fees name their `network`, such as `main` or `signet`, once the server knows it. A wallet can then refuse fees of another one.
+
+### Before you update
+
+- A node that limits this user with `rpcwhitelist` must now allow `getmempoolentry` too. See [the configuration guide](https://github.com/douglaz/bitcoin-augur-rust/blob/v0.2.0/docs/configuration.md#credentials).
+- `bitcoin_rpc.timeout_secs` now limits all requests of a collection together. The first collection after a start asks for every transaction in the mempool, so raise the limit if you had set a tight one. The default is 120 seconds.
 
 ## 0.1.0
 
