@@ -106,6 +106,7 @@ fn stored_fees_are_served_until_the_node_answers() -> anyhow::Result<()> {
     assert_eq!(status, "HTTP/1.0 200 OK");
     assert_eq!(body["estimates"], common::recorded("0.1", "subsat-0"));
     assert_eq!(body["stale"], true);
+    assert_eq!(body.get("network"), None);
     assert_eq!(server.get("/health")?.0, "HTTP/1.0 503 Service Unavailable");
     let (healthy, said) = server.health_check()?;
     assert!(!healthy);
@@ -123,10 +124,13 @@ fn test_mode_quotes_after_two_collections() -> anyhow::Result<()> {
         Ok(quoted.then_some(body))
     })?;
     assert_eq!(body["estimates"].as_object().unwrap().len(), 11);
+    assert_eq!(body["network"], "test mode");
     assert_eq!(server.get("/health")?.0, "HTTP/1.0 200 OK");
-    let store = SnapshotStore::new(server.data.path().join("mempool_data"))?;
+    let store = SnapshotStore::new(server.data.path().join("mempool_data_test"))?;
     let now = Timestamp::now();
-    for snapshot in store.get_snapshots(now - Duration::from_secs(60), now)? {
+    let snapshots = store.get_snapshots(now - Duration::from_secs(60), now)?;
+    assert!(snapshots.len() >= 2);
+    for snapshot in snapshots {
         assert_eq!(snapshot.block_height, 850_000);
         let weights = [(139, 2000), (208, 2000), (248, 2000)].into();
         assert_eq!(snapshot.bucketed_weights, weights);

@@ -4,7 +4,8 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0, a new min
 
 ## Unreleased
 
-- Every answer with fees names its `network`, such as `main` or `signet`, so that a wallet can refuse fees of another one.
+- Answers with fees name their `network`, such as `main` or `signet`, once the server knows it. A wallet can then refuse fees of
+  another one.
 
 ## 0.1.0
 
