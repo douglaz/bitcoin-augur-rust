@@ -1,0 +1,9 @@
+name = "augur"
+defaultTargets = ["Augur", "augur"]
+
+[[lean_lib]]
+name = "Augur"
+
+[[lean_exe]]
+name = "augur"
+root = "Main"

@@ -596,6 +596,7 @@ This project is licensed under the Apache License 2.0 - see the [LICENSE](LICENS
 - [Configuration Guide](docs/configuration.md) - All configuration options
 - [Deployment Guide](docs/deployment.md) - Production deployment instructions
 - [Development Guide](docs/development.md) - Contributing and development setup
+- [Proved definition of a quote](formal/README.md) - The fee rules in Lean, with proofs and a program that checks them
 
 ## 📞 Support
 

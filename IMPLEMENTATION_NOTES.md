@@ -6,7 +6,7 @@ This document describes the implementation details, design decisions, and any di
 
 Bitcoin Augur Rust is a port of Block's Kotlin library that estimates Bitcoin fees from mempool history. The target is
 Augur 0.3.3: for the same snapshots and settings, every quoted fee equals Block's, except where the next section says
-that this version refuses to answer.
+otherwise.
 
 ## Differences from Augur 0.3.3
 
@@ -18,14 +18,23 @@ This version gives no quote, or an error, where Block's answer cannot be right:
 - **NaN and infinite settings are refused.**
 - **No quote where no block is expected**, such as 1 block at 95% confidence. Block answers with the minimum there, and
   that answer also lowers the ones for longer targets.
+- **No quote when no fee rate is high enough at the inflow of the last 30 minutes.** Block counts that as a bucket above the
+  highest one, averages it with the 24-hour result, and quotes.
 - **Custom targets may come in any order.** Block's version only gives consistent answers when they are ascending.
+
+One difference is a matter of rounding:
+
+- **Weight that exactly fills the expected blocks.** Block's version adds the inflow block by block, and rounding can leave
+  a tiny rest that moves the quote up. This version adds it once, which is exact when the inflow is a whole number and can
+  still round either way when it is not. In 18,000 quotes from histories made of round numbers, 4 differed, by up to 15%,
+  and this version was right in all 4. None did in the recorded answers or in random histories.
 
 Targets without any quote are missing from the result, where Block's version keeps an empty entry.
 
 Behaviour that is the same and worth knowing:
 
-- There is no quote until two snapshots of the same block height, at least a second apart, fall within the last 30
-  minutes. This is so after a start, and after a gap in the data.
+- There is no quote until the snapshots of the last 30 minutes cover at least a second in total between the first and the
+  last one of each block height. This is so after a start, and after a gap in the data.
 - An empty mempool with enough history is quoted at the fee floor.
 - The fee floor is 1 sat/vB unless set (`FeeEstimator::with_min_fee_rate`, `--min-fee-rate`). Transactions below it are
   ignored. Bitcoin Core 29.1 and later relay from 0.1 sat/vB.
@@ -44,8 +53,13 @@ serve them over HTTP. `bitcoin-augur/tests/limits.rs` covers what is refused or 
 ## Implementation Details
 
 ### Expected blocks
-For a target and a confidence level, the simulation mines the largest k with `P(X >= k) >= confidence`, where X follows
+For a target and a confidence level, the largest k is used with `P(X >= k) >= confidence`, where X follows
 a Poisson distribution with the target as its mean. Higher confidence means fewer blocks and so higher fees.
+
+### Lowest fee rate that confirms
+Block's version mines the expected blocks one by one over 1,001 buckets. This version makes one pass: a bucket is mined
+when the weight that waits or arrives in it and above it fits in the expected blocks. Both choose the same bucket in
+exact arithmetic, which is [proved](formal/README.md).
 
 ### Fee Rate Bucketing
 - A fee rate belongs to bucket `round(ln(fee_rate) * 100)`, with ties going to the even bucket.
