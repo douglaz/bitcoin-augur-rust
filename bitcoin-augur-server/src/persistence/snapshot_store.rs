@@ -44,24 +44,31 @@ impl SnapshotStore {
     }
 
     /// The network that the data folder belongs to, from its file `chain`. A folder without that file
-    /// is given to `current`. The disk is only asked until the network is known.
+    /// is given to `current`.
     pub fn chain(&self, current: &str) -> Result<&str, PersistenceError> {
-        if let Some(chain) = self.chain.get() {
-            return Ok(chain);
-        }
         let path = self.data_dir.join("chain");
-        let stored = match fs::read_to_string(&path) {
-            Ok(chain) => chain.trim().to_string(),
-            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-                // Fees don't need the disk, so a full one doesn't stop them.
-                if let Err(e) = write_whole(&path, current) {
-                    warn!("Failed to note the network of the snapshots: {e}");
-                }
-                current.to_string()
+        let chain = match self.chain.get() {
+            Some(chain) => chain,
+            None => {
+                let stored = match fs::read_to_string(&path) {
+                    Ok(chain) => chain.trim().to_string(),
+                    Err(e)
+                        if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
+                    {
+                        current.to_string()
+                    }
+                    Err(e) => return Err(e.into()),
+                };
+                self.chain.get_or_init(|| stored)
             }
-            Err(e) => return Err(e.into()),
         };
-        Ok(self.chain.get_or_init(|| stored))
+        if !path.exists() {
+            // Fees don't need the disk, so a full one doesn't stop them. The next collection tries again.
+            if let Err(e) = write_whole(&path, chain) {
+                warn!("Failed to note the network of the snapshots: {e}");
+            }
+        }
+        Ok(chain)
     }
 
     /// Saves a mempool snapshot to disk, as `YYYY-MM-DD/HEIGHT_UNIXTIME.json` by UTC date
@@ -337,6 +344,10 @@ mod tests {
         let store = restarted();
         fs::remove_dir_all(dir.path()).unwrap();
         assert_eq!(store.chain("signet").unwrap(), "signet");
+        // The network is noted as soon as the disk can be written again.
+        fs::create_dir(dir.path()).unwrap();
+        assert_eq!(store.chain("main").unwrap(), "signet");
+        assert_eq!(restarted().chain("main").unwrap(), "signet");
     }
 
     #[test]

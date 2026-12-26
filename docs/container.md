@@ -25,6 +25,8 @@ docker run --detach --name augur --restart unless-stopped \
   ghcr.io/douglaz/bitcoin-augur-rust:0.1.0
 ```
 
+With `http://` anyone between the two machines can read the login. Use a network that you trust, a tunnel or `https://`.
+
 Inside a container `localhost` is the container itself. For a node that only listens on `127.0.0.1` of the same machine, use its
 network: put `--network host --env AUGUR_SERVER_HOST=127.0.0.1` in place of `--publish` and `AUGUR_BITCOIN_RPC_URL`.
 

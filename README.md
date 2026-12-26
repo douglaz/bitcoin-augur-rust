@@ -59,6 +59,8 @@ export AUGUR_BITCOIN_RPC_PASSWORD=mypass
 ./bitcoin-augur-server --host 127.0.0.1 --rpc-url http://192.0.2.10:8332
 ```
 
+Bitcoin Core has no encryption, so anyone between the two machines can read the login. Use a network that you trust, or a tunnel.
+
 Bitcoin Core 29.1 and later relay from 0.1 sat/vB. Add `--min-fee-rate 0.1` to count and quote fee rates below 1 sat/vB.
 
 Without `--host` the server listens on all network interfaces. It has no login, and any website may read it.
