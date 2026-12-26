@@ -56,6 +56,9 @@ never be a quote, and a negative number of days.
 With a node on another network, such as signet in place of the main one, nothing is collected and `/health` says why: fees from
 two networks would be wrong. Give each network a folder of its own.
 
+A folder from before version 0.1.0 has no such file and goes to the first node, so start with the node that it came from. All
+signets count as the same network.
+
 ## Credentials
 
 Use either a username and a password or a cookie file. The first place in the order above that has any of them decides

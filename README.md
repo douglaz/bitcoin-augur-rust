@@ -17,8 +17,8 @@ Download the server for `x86_64` Linux. It is one file that needs no others:
 ```sh
 version=0.1.0
 release=https://github.com/douglaz/bitcoin-augur-rust/releases/download/v$version
-curl --fail --location --remote-name-all "$release/bitcoin-augur-server-$version-x86_64-linux" "$release/SHA256SUMS"
-sha256sum --check SHA256SUMS
+curl --fail --location --remote-name-all "$release/bitcoin-augur-server-$version-x86_64-linux" "$release/SHA256SUMS" &&
+sha256sum --check SHA256SUMS &&
 install -m 755 "bitcoin-augur-server-$version-x86_64-linux" bitcoin-augur-server
 ```
 

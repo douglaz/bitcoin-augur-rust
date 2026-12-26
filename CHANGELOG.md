@@ -25,11 +25,11 @@ It gives no quote or an error where Block's answer can't be right: for more than
 
 ### If you used an image from before this release
 
-Images used to be published from every change on master, as `latest`, `master`, a date or a commit. Now there are only the tags of releases, and `latest` is the newest one.
+Images used to be published from every change on master, as `latest`, `master`, a date or a commit. From now on only releases are published, and `latest` is the newest one. The old images are not updated.
 
 - **Settings:** a flag wins over the environment, the environment over the file, and the file over the default. Before, the defaults of the flags replaced most of the file. A setting in your file that had no effect until now has one.
 - **User:** the server runs as user and group 65532, not as root.
-- **Data folder:** snapshots are in `/data/mempool_data`, not in `/mempool_data`. The new user must own them. To keep those in a volume called `old-volume`, run this once and then mount it with `--volume old-volume:/data/mempool_data`:
+- **Data folder:** snapshots are in `/data/mempool_data`, not in `/mempool_data`. The new user must own them. Start with the node that they came from. To keep those in a volume called `old-volume`, run this once and then mount it with `--volume old-volume:/data/mempool_data`:
 
   ```sh
   docker run --rm --volume old-volume:/old alpine chown -R 65532:65532 /old
