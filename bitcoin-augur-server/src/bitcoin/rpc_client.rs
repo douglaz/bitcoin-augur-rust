@@ -14,7 +14,7 @@ use tracing::{debug, info};
 /// How many transactions one request asks for
 const ENTRIES_PER_REQUEST: usize = 1000;
 
-/// How often a collection lists the mempool again because a listed transaction was gone
+/// How often a collection lists the mempool at most. It does so again when a listed transaction is gone.
 const MAX_LISTINGS: usize = 5;
 
 /// Bitcoin Core's error for a transaction that is not in the mempool
@@ -119,7 +119,8 @@ impl RpcError {
 pub struct BitcoinRpcClient {
     client: Client,
     config: BitcoinRpcConfig,
-    /// The mempool of the last collection by transaction ID. Weight and base fee stay the same.
+    /// The mempool of the last collection by transaction ID. Weight and base fee stay the same
+    /// while a transaction is in the mempool.
     known: Mutex<HashMap<String, MempoolTransaction>>,
 }
 
@@ -324,7 +325,7 @@ impl BitcoinRpcClient {
                 });
             }
             // They were mined or replaced after the listing. A new one has what came in their place.
-            debug!("{gone} listed transactions were gone, listing the mempool again");
+            debug!("{gone} listed transactions were gone");
         }
         Err(RpcError::ChangingMempool { gone })
     }

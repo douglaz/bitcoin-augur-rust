@@ -2,7 +2,7 @@
 """test-node-memory.py SERVER: fails when the server makes the memory of its Bitcoin node climb.
 
 Starts a node without peers, fills its mempool with 30,000 transactions, lets the server collect every second for a minute
-and compares the memory of the node before and after. Each RPC thread of a node can keep what its largest answer needed, so a
+and compares the memory of the node before with the most it used. Each RPC thread of a node can keep what its largest answer needed, so a
 single request shows nothing. Needs bitcoind; `nix develop .#node` has it. Takes about 80 seconds.
 """
 import base64
@@ -94,20 +94,22 @@ def test(server, folder, processes):
         call(*(("sendrawtransaction", spend(txid, n, [value - 1000])[0]) for txid, n, value in batch))
     assert call(("getmempoolinfo",))[0]["size"] == TRANSACTIONS
 
-    def memory():
+    def memory(field):
         status = pathlib.Path(f"/proc/{node.pid}/status").read_text()
-        return next(int(line.split()[1]) for line in status.splitlines() if line.startswith("RssAnon")) // 1024
+        return next(int(line.split()[1]) for line in status.splitlines() if line.startswith(field)) // 1024
 
-    before, log = memory(), folder / "server.log"
+    # Forgets the peak of filling the mempool
+    pathlib.Path(f"/proc/{node.pid}/clear_refs").write_text("5")
+    before, log = memory("VmRSS"), folder / "server.log"
     flags = ["--host=127.0.0.1", f"--port={free_port()}", f"--rpc-url=http://127.0.0.1:{port}", "--interval-secs=1"]
     with log.open("w") as out:
         flags += [f"--rpc-cookie-file={cookie}", f"--data-dir={folder / 'snapshots'}"]
         processes.append(subprocess.Popen([server, *flags], stdout=out, stderr=out))
     fetched = f"Fetched {TRANSACTIONS} mempool transactions"
     until(f"{COLLECTIONS} collections", lambda: log.read_text().count(fetched) >= COLLECTIONS, 120)
-    after = memory()
-    print(f"The node used {before} MB before and {after} MB after {COLLECTIONS} collections")
-    if after - before > MAX_GROWTH_MB:
+    peak = memory("VmHWM")
+    print(f"The node used {before} MB before and at most {peak} MB during {COLLECTIONS} collections")
+    if peak - before > MAX_GROWTH_MB:
         sys.exit(f"FAILED: that is more than {MAX_GROWTH_MB} MB of growth")
 
 
