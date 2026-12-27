@@ -174,12 +174,16 @@ impl MempoolCollector {
             let snapshots = this.snapshot_store.get_snapshots(now - HISTORY, now)?;
             info!("Loaded {count} snapshots", count = snapshots.len());
             let prepared = this.fee_estimator.prepare(&snapshots);
-            let mut status = this.status.blocking_write();
-            if estimate && !snapshots.is_empty() {
-                status.estimate = Some(this.fee_estimator.estimate_prepared(&prepared, None)?);
-            }
-            status.prepared = prepared;
+            let estimate = (estimate && !snapshots.is_empty())
+                .then(|| this.fee_estimator.estimate_prepared(&prepared, None))
+                .transpose()?;
+            // In the order of `record`, so that neither waits for the other.
             *this.history.blocking_write() = snapshots;
+            *this.status.blocking_write() = Status {
+                estimate,
+                prepared,
+                ..Status::default()
+            };
             Ok(())
         })
         .await?
@@ -230,11 +234,10 @@ impl MempoolCollector {
         num_blocks: f64,
     ) -> Result<(FeeEstimate, bool), CollectorError> {
         let status = self.status.read().await;
-        let stale = self.problem_in(&status).is_some();
         let estimate = self
             .fee_estimator
             .estimate_prepared(&status.prepared, Some(num_blocks))?;
-        Ok((estimate, stale))
+        Ok((estimate, self.problem_in(&status).is_some()))
     }
 
     /// Gets the fee estimate for a time in the past, from the 24 hours before it, and whether it was
