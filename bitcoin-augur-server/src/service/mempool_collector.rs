@@ -11,12 +11,12 @@ use crate::bitcoin::{BitcoinClient, RpcError};
 use crate::persistence::{compact, PersistenceError, SnapshotStore};
 
 /// The estimator looks at the last 24 hours.
-const HISTORY: Duration = Duration::from_secs(24 * 60 * 60);
+const HISTORY: Duration = FeeEstimator::DEFAULT_LONG_TERM_WINDOW;
 
 /// Fees for a target that are calculated at the same time, each on one CPU.
 const MAX_CALCULATIONS: usize = 8;
 
-/// Historical estimates at the same time. Each reads a day of snapshots from the disk.
+/// Historical estimates at the same time. Each reads some hundred snapshots from the disk.
 const MAX_HISTORY_READS: usize = 2;
 
 /// Mempool collector errors. Their text is for the log only: it may hold addresses and paths.
@@ -245,7 +245,10 @@ impl MempoolCollector {
         time: Timestamp,
     ) -> Result<(FeeEstimate, bool), CollectorError> {
         self.limited(&self.history_reads, move |this| {
-            let snapshots = this.snapshot_store.get_snapshots(time - HISTORY, time)?;
+            let windows = [FeeEstimator::DEFAULT_SHORT_TERM_WINDOW, HISTORY];
+            let snapshots =
+                this.snapshot_store
+                    .get_compared_snapshots(time - HISTORY, time, windows)?;
             let estimate = this.fee_estimator.calculate_estimates(&snapshots, None)?;
             let age = time.duration_since(estimate.timestamp).unsigned_abs();
             Ok((estimate, age >= this.max_age()))

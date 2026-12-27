@@ -49,6 +49,12 @@ impl FeeEstimator {
     /// Default confidence levels for fee estimation (5%, 20%, 50%, 80%, 95%).
     pub const DEFAULT_PROBABILITIES: &'static [f64] = &[0.05, 0.20, 0.50, 0.80, 0.95];
 
+    /// Default window for the short-term inflow (30 minutes).
+    pub const DEFAULT_SHORT_TERM_WINDOW: Duration = Duration::from_secs(30 * 60);
+
+    /// Default window for the long-term inflow (24 hours).
+    pub const DEFAULT_LONG_TERM_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
+
     /// Default fee floor in sat/vB.
     pub const DEFAULT_MIN_FEE_RATE: f64 = 1.0;
 
@@ -209,8 +215,8 @@ impl Default for FeeEstimator {
     fn default() -> Self {
         Self {
             probabilities: Self::DEFAULT_PROBABILITIES.to_vec(),
-            short_term_window: Duration::from_secs(30 * 60),
-            long_term_window: Duration::from_secs(24 * 60 * 60),
+            short_term_window: Self::DEFAULT_SHORT_TERM_WINDOW,
+            long_term_window: Self::DEFAULT_LONG_TERM_WINDOW,
             bucket_min: 0,
             calculator: FeeCalculator::new(
                 Self::DEFAULT_PROBABILITIES,
