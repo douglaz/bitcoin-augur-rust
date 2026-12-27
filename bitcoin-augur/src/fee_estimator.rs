@@ -82,8 +82,8 @@ impl FeeEstimator {
     ///
     /// # Arguments
     /// * `probabilities` - Confidence levels (must be between 0.0 and 1.0)
-    /// * `block_targets` - Block confirmation targets, in any order (must be positive and at
-    ///   most [`MAX_BLOCK_TARGET`](Self::MAX_BLOCK_TARGET))
+    /// * `block_targets` - Block confirmation targets, in any order (must be positive, at
+    ///   most [`MAX_BLOCK_TARGET`](Self::MAX_BLOCK_TARGET), and differ in their whole number)
     /// * `short_term_window` - Duration for short-term inflow analysis
     /// * `long_term_window` - Duration for long-term inflow analysis
     pub fn with_config(
@@ -118,6 +118,15 @@ impl FeeEstimator {
             )));
         }
         block_targets.sort_by(f64::total_cmp);
+        // Estimates have whole numbers as keys, so one would silently replace the other.
+        if block_targets
+            .windows(2)
+            .any(|t| t[0].trunc() == t[1].trunc())
+        {
+            return Err(AugurError::invalid_config(
+                "No two block targets may have the same whole number of blocks",
+            ));
+        }
 
         Ok(Self {
             calculator: FeeCalculator::new(&probabilities, block_targets),

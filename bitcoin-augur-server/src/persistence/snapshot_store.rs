@@ -97,7 +97,7 @@ impl SnapshotStore {
             timestamp = snapshot.timestamp.as_second()
         ));
 
-        write_whole(&file_path, &serde_json::to_string_pretty(snapshot)?)?;
+        write_whole(&file_path, &serde_json::to_string(snapshot)?)?;
 
         debug!("Saved snapshot to: {path}", path = file_path.display());
 
@@ -194,10 +194,11 @@ impl SnapshotStore {
         self.data_dir.join(utc_date(time).to_string())
     }
 
-    /// Cleans up old snapshots older than the specified number of days
+    /// Deletes the snapshots of days before the last `days_to_keep`, but never those of yesterday,
+    /// which a restart needs
     pub fn cleanup_old_snapshots(&self, days_to_keep: i64) -> Result<usize, PersistenceError> {
         let Some(cutoff_date) = Span::new()
-            .try_days(days_to_keep)
+            .try_days(days_to_keep.max(1))
             .and_then(|days| utc_date(Timestamp::now()).checked_sub(days))
             .ok()
         else {
@@ -543,6 +544,19 @@ mod tests {
         assert_eq!(heights(left), [2, 0]);
         assert_eq!(store.cleanup_old_snapshots(i64::MAX).unwrap(), 0);
         assert!(dir.path().join("not-a-date").exists());
+    }
+
+    #[test]
+    fn cleanup_always_keeps_yesterday() {
+        let (store, _dir) = store();
+        let now = Timestamp::now();
+        for day in [0, 1, 2] {
+            let snapshot = snapshot(day as u32, now - DAY * day);
+            store.save_snapshot(&snapshot).unwrap();
+        }
+        store.cleanup_old_snapshots(0).unwrap();
+        let left = store.get_snapshots(now - DAY * 3, now).unwrap();
+        assert_eq!(heights(left), [1, 0]);
     }
 
     #[test]
