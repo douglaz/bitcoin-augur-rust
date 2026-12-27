@@ -178,12 +178,13 @@ impl MempoolCollector {
                 .then(|| this.fee_estimator.estimate_prepared(&prepared, None))
                 .transpose()?;
             // In the order of `record`, so that neither waits for the other.
-            *this.history.blocking_write() = snapshots;
-            *this.status.blocking_write() = Status {
-                estimate,
-                prepared,
-                ..Status::default()
-            };
+            let mut history = this.history.blocking_write();
+            let mut status = this.status.blocking_write();
+            *history = snapshots;
+            status.prepared = prepared;
+            if estimate.is_some() {
+                status.estimate = estimate;
+            }
             Ok(())
         })
         .await?
