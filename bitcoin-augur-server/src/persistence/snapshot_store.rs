@@ -205,30 +205,22 @@ impl SnapshotStore {
             // Longer than any calendar
             return Ok(0);
         };
-        let mut days = Vec::new();
+        let mut deleted_count = 0;
+
         for entry in fs::read_dir(&self.data_dir)? {
             let path = entry?.path();
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            if let Ok(date) = Date::strptime("%Y-%m-%d", &*name) {
-                days.push((date, path));
+            let is_old = Date::strptime("%Y-%m-%d", &*name).is_ok_and(|date| date < cutoff_date);
+            if !is_old || !path.is_dir() {
+                continue;
             }
-        }
-        days.retain(|(_, path)| path.is_dir());
-        // With a clock that is far ahead all of them would look old.
-        if !days.is_empty() && days.iter().all(|(date, _)| *date < cutoff_date) {
-            warn!("Deleted no old snapshots, because there are none since {cutoff_date}");
-            return Ok(0);
-        }
-
-        let mut deleted_count = 0;
-        for (date, path) in days.iter().filter(|(date, _)| *date < cutoff_date) {
             // One that can't be deleted must not keep all the others.
-            match fs::remove_dir_all(path) {
+            match fs::remove_dir_all(&path) {
                 Ok(()) => {
                     deleted_count += 1;
-                    info!("Deleted old snapshot directory: {date}");
+                    info!("Deleted old snapshot directory: {name}");
                 }
-                Err(e) => warn!("Failed to delete {date}: {e}"),
+                Err(e) => warn!("Failed to delete {name}: {e}"),
             }
         }
 
@@ -555,24 +547,16 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_keeps_yesterday_and_everything_when_nothing_is_new() {
+    fn cleanup_always_keeps_yesterday() {
+        let (store, _dir) = store();
         let now = Timestamp::now();
-        for (days, keep, expected) in [
-            ([0, 1, 2], 0, vec![1, 0]),
-            // As with a clock that is ten days ahead
-            ([10, 11, 50], 5, vec![50, 11, 10]),
-        ] {
-            let (store, _dir) = store();
-            for day in days {
-                let snapshot = snapshot(day as u32, now - DAY * day);
-                store.save_snapshot(&snapshot).unwrap();
-            }
-            store.cleanup_old_snapshots(keep).unwrap();
-            assert_eq!(
-                heights(store.get_snapshots(now - DAY * 60, now).unwrap()),
-                expected
-            );
+        for day in [0, 1, 2] {
+            let snapshot = snapshot(day as u32, now - DAY * day);
+            store.save_snapshot(&snapshot).unwrap();
         }
+        store.cleanup_old_snapshots(0).unwrap();
+        let left = store.get_snapshots(now - DAY * 3, now).unwrap();
+        assert_eq!(heights(left), [1, 0]);
     }
 
     #[test]
@@ -586,7 +570,6 @@ mod tests {
             fs::create_dir(path(day)).unwrap();
             fs::write(path(day).join("file"), "").unwrap();
         }
-        store.save_snapshot(&snapshot(1, Timestamp::now())).unwrap();
         (1..=10).for_each(|day| set_mode(day, 0o500));
         let result = store.cleanup_old_snapshots(2);
         // So that the test can remove them

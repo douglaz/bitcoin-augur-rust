@@ -379,8 +379,6 @@ mod tests {
         let save = || store.save_snapshot(&MempoolSnapshot::empty(1, time));
         let left = || store.get_snapshots(time, time).unwrap().len();
         save().unwrap();
-        let new = MempoolSnapshot::empty(2, Timestamp::now());
-        store.save_snapshot(&new).unwrap();
         tokio::spawn(collector.clone().run_cleanup(30));
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert_eq!(left(), 0);
