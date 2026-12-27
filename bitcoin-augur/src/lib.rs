@@ -27,6 +27,6 @@ pub(crate) mod internal;
 // Public exports
 pub use error::{AugurError, Result};
 pub use fee_estimate::{BlockTarget, FeeEstimate, OrderedFloat};
-pub use fee_estimator::FeeEstimator;
+pub use fee_estimator::{FeeEstimator, PreparedHistory};
 pub use mempool_snapshot::MempoolSnapshot;
 pub use mempool_transaction::{MempoolTransaction, WU_PER_BYTE};

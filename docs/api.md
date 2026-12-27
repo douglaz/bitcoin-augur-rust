@@ -39,8 +39,6 @@ target without its fraction. Other numbers get a `400` error.
 
 A target asked for alone can cost more than the same one in `/fees`. There, a longer target never costs more than a shorter one.
 
-Eight of these are calculated at the same time. Beyond that the answer is a `503` error; try again.
-
 ## `GET /historical_fee?timestamp={seconds}`
 
 The fees as they would have been quoted at a Unix time, from the snapshots stored in the 24 hours before it. The time must be
@@ -73,7 +71,7 @@ saved mempool, a node only knows what has arrived since. Its fees are then too l
 | 400 | `bad_request` | a target or a time out of range |
 | 404 | `not_found` | no data for the time asked for |
 | 500 | `internal_error` | a fault in the server; its log has the details |
-| 503 | `service_unavailable` | no fees yet, fees that can't be trusted, or too many calculations at once |
+| 503 | `service_unavailable` | no fees yet, fees that can't be trusted, or too many requests for past fees at once |
 
 A value that is not a number, or a missing one, gets a `400` with plain text. An unknown path gets a `404` without a body.
 Messages never hold addresses, paths or credentials.

@@ -1,4 +1,4 @@
-use bitcoin_augur::{AugurError, FeeEstimate, FeeEstimator, MempoolSnapshot};
+use bitcoin_augur::{AugurError, FeeEstimate, FeeEstimator, MempoolSnapshot, PreparedHistory};
 use jiff::Timestamp;
 use std::sync::Arc;
 use thiserror::Error;
@@ -12,9 +12,6 @@ use crate::persistence::{compact, PersistenceError, SnapshotStore};
 
 /// The estimator looks at the last 24 hours.
 const HISTORY: Duration = FeeEstimator::DEFAULT_LONG_TERM_WINDOW;
-
-/// Fees for a target that are calculated at the same time, each on one CPU.
-const MAX_CALCULATIONS: usize = 8;
 
 /// Historical estimates at the same time. Each reads some hundred snapshots from the disk.
 const MAX_HISTORY_READS: usize = 2;
@@ -49,6 +46,8 @@ pub enum CollectorError {
 #[derive(Default)]
 struct Status {
     estimate: Option<FeeEstimate>,
+    /// For the fees of a single target
+    prepared: PreparedHistory,
     last_success: Option<Instant>,
     /// Why the last collection failed, without anything private
     failure: Option<&'static str>,
@@ -63,7 +62,6 @@ pub struct MempoolCollector {
     /// The snapshots of the last 24 hours, oldest first. Only used on blocking threads.
     history: RwLock<Vec<MempoolSnapshot>>,
     status: RwLock<Status>,
-    calculations: Arc<Semaphore>,
     history_reads: Arc<Semaphore>,
 }
 
@@ -82,7 +80,6 @@ impl MempoolCollector {
             interval,
             history: RwLock::default(),
             status: RwLock::default(),
-            calculations: Arc::new(Semaphore::new(MAX_CALCULATIONS)),
             history_reads: Arc::new(Semaphore::new(MAX_HISTORY_READS)),
         }
     }
@@ -151,9 +148,9 @@ impl MempoolCollector {
         let times = snapshot.timestamp - HISTORY..snapshot.timestamp;
         history.retain(|old| times.contains(&old.timestamp));
         history.push(compact(snapshot));
-        let history = history.downgrade();
 
-        let estimate = self.fee_estimator.calculate_estimates(&history, None)?;
+        let prepared = self.fee_estimator.prepare(&history);
+        let estimate = self.fee_estimator.estimate_prepared(&prepared, None)?;
         info!(
             "Calculated fee estimates for {targets} block targets from {snapshots} snapshots",
             targets = estimate.estimates.len(),
@@ -161,6 +158,7 @@ impl MempoolCollector {
         );
         *self.status.blocking_write() = Status {
             estimate: Some(estimate),
+            prepared,
             last_success: Some(Instant::now()),
             failure: None,
         };
@@ -175,11 +173,18 @@ impl MempoolCollector {
             let now = Timestamp::now();
             let snapshots = this.snapshot_store.get_snapshots(now - HISTORY, now)?;
             info!("Loaded {count} snapshots", count = snapshots.len());
-            if estimate && !snapshots.is_empty() {
-                let estimate = this.fee_estimator.calculate_estimates(&snapshots, None)?;
-                this.status.blocking_write().estimate = Some(estimate);
+            let prepared = this.fee_estimator.prepare(&snapshots);
+            let estimate = (estimate && !snapshots.is_empty())
+                .then(|| this.fee_estimator.estimate_prepared(&prepared, None))
+                .transpose()?;
+            // In the order of `record`, so that neither waits for the other.
+            let mut history = this.history.blocking_write();
+            let mut status = this.status.blocking_write();
+            *history = snapshots;
+            status.prepared = prepared;
+            if estimate.is_some() {
+                status.estimate = estimate;
             }
-            *this.history.blocking_write() = snapshots;
             Ok(())
         })
         .await?
@@ -224,27 +229,30 @@ impl MempoolCollector {
         status.estimate.clone().map(|estimate| (estimate, stale))
     }
 
-    /// Calculates fee estimates for a specific block target
+    /// Calculates fee estimates for a specific block target, and whether they are too old to trust
     pub async fn get_estimate_for_blocks(
-        self: &Arc<Self>,
+        &self,
         num_blocks: f64,
-    ) -> Result<FeeEstimate, CollectorError> {
-        self.limited(&self.calculations, move |this| {
-            let history = this.history.blocking_read();
-            Ok(this
-                .fee_estimator
-                .calculate_estimates(&history, Some(num_blocks))?)
-        })
-        .await
+    ) -> Result<(FeeEstimate, bool), CollectorError> {
+        let status = self.status.read().await;
+        let estimate = self
+            .fee_estimator
+            .estimate_prepared(&status.prepared, Some(num_blocks))?;
+        Ok((estimate, self.problem_in(&status).is_some()))
     }
 
     /// Gets the fee estimate for a time in the past, from the 24 hours before it, and whether it was
-    /// too old to trust at that time
+    /// too old to trust at that time. Refuses beyond the limit. The work counts until it ends, even
+    /// if the client is gone.
     pub async fn get_estimate_for_time(
         self: &Arc<Self>,
         time: Timestamp,
     ) -> Result<(FeeEstimate, bool), CollectorError> {
-        self.limited(&self.history_reads, move |this| {
+        let permit = self.history_reads.clone().try_acquire_owned();
+        let permit = permit.map_err(|_| CollectorError::Busy)?;
+        let this = self.clone();
+        spawn_blocking(move || {
+            let _permit = permit;
             let windows = [FeeEstimator::DEFAULT_SHORT_TERM_WINDOW, HISTORY];
             let snapshots =
                 this.snapshot_store
@@ -252,23 +260,6 @@ impl MempoolCollector {
             let estimate = this.fee_estimator.calculate_estimates(&snapshots, None)?;
             let age = time.duration_since(estimate.timestamp).unsigned_abs();
             Ok((estimate, age >= this.max_age()))
-        })
-        .await
-    }
-
-    /// Runs work for a request off the threads that serve requests, or refuses it when `limit`
-    /// is reached. The work counts until it ends, even if the client is gone.
-    async fn limited<T: Send + 'static>(
-        self: &Arc<Self>,
-        limit: &Arc<Semaphore>,
-        work: impl FnOnce(&Self) -> Result<T, CollectorError> + Send + 'static,
-    ) -> Result<T, CollectorError> {
-        let permit = limit.clone().try_acquire_owned();
-        let permit = permit.map_err(|_| CollectorError::Busy)?;
-        let this = self.clone();
-        spawn_blocking(move || {
-            let _permit = permit;
-            work(&this)
         })
         .await?
     }
@@ -307,30 +298,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn requests_beyond_the_limit_are_refused() {
+    async fn past_fees_beyond_the_limit_are_refused() {
         let (collector, _dir) = collector();
-        let target = || collector.get_estimate_for_blocks(6.0);
         let past = || collector.get_estimate_for_time(Timestamp::now());
-        for (limit, count) in [
-            (&collector.calculations, MAX_CALCULATIONS),
-            (&collector.history_reads, MAX_HISTORY_READS),
-        ] {
-            let taken = limit.clone().try_acquire_many_owned(count as u32).unwrap();
-            let is_target = count == MAX_CALCULATIONS;
-            assert_eq!(
-                matches!(target().await, Err(CollectorError::Busy)),
-                is_target
-            );
-            assert_eq!(
-                matches!(past().await, Err(CollectorError::Busy)),
-                !is_target
-            );
-            // Collections are never refused.
-            collector.collect().await;
-            assert_eq!(collector.problem().await, None);
-            drop(taken);
-            assert!(target().await.is_ok() && past().await.is_ok());
-        }
+        let limit = collector.history_reads.clone();
+        let taken = limit.try_acquire_many_owned(MAX_HISTORY_READS as u32);
+        assert!(matches!(past().await, Err(CollectorError::Busy)));
+        // Nothing else is ever refused.
+        collector.collect().await;
+        assert_eq!(collector.problem().await, None);
+        assert!(collector.get_estimate_for_blocks(6.0).await.is_ok());
+        drop(taken);
+        assert!(past().await.is_ok());
     }
 
     #[test]

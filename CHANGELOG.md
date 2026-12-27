@@ -6,6 +6,8 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0, a new min
 
 ### Changed
 
+- Fees for a single target are no longer refused when more than eight are asked for at once. The part of the calculation that all targets share is done once per collection. The fees are the same.
+- The library has `FeeEstimator::prepare` and `estimate_prepared`, for many estimates from the same snapshots.
 - A past fee reads the snapshots that its calculation compares, not all of the 24 hours before it. With one every 30 seconds this is typically about a tenth of the files. The fees are the same.
 - A collection interval of less than a second is refused. Stored snapshots have whole seconds in their names, so they replaced each other.
 - When opening a day folder of stored snapshots fails, the server warns and uses the other days. Before, past fees whose time reached that day failed, and a start could load no history.
