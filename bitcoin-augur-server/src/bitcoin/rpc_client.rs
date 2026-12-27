@@ -443,7 +443,8 @@ mod tests {
         let expected = expected.map(|(weight, fee)| MempoolTransaction::new(weight, fee));
         assert_eq!(read.transactions, expected);
         let empty = fetch(answer(json!({}))).await.unwrap();
-        assert_eq!((empty.height, empty.transactions), (850_000, vec![]));
+        assert_eq!((empty.chain.as_str(), empty.height), ("main", 850_000));
+        assert_eq!(empty.transactions, []);
     }
 
     #[tokio::test]

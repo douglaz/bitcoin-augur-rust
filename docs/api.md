@@ -56,7 +56,7 @@ answer is a `503` error; try again.
 
 - before the first successful collection;
 - when none has succeeded for three collection intervals, or for 90 seconds if that is longer. A collection also fails while the
-  node is still syncing, is more than one block behind the newest block header it knows, or is loading its saved mempool, because its fees would be too low, and when the node is on another network
+  node is still syncing, is more than one block behind the newest block header it knows, or is loading its saved mempool, because its fees could be wrong, and when the node is on another network
   than the stored snapshots.
 
 The server can't see that a mempool is thinner than those of other nodes. After hours without a connection, or a start without its
