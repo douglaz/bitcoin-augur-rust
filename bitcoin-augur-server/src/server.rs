@@ -17,7 +17,7 @@ use tokio::sync::Semaphore;
 use tokio::time::timeout;
 use tower_http::{
     cors::{Any, CorsLayer},
-    trace::{DefaultMakeSpan, DefaultOnRequest, DefaultOnResponse, TraceLayer},
+    trace::{DefaultMakeSpan, DefaultOnFailure, DefaultOnRequest, DefaultOnResponse, TraceLayer},
 };
 use tracing::{debug, info, warn, Level};
 
@@ -55,12 +55,13 @@ pub fn create_app(collector: Arc<MempoolCollector>) -> Router {
         // Add shared state
         .with_state(collector)
         // Add middleware
-        // At the default level a client can't fill the log, or slow others down by it.
+        // Debug, so that a line for every request does not fill the log.
         .layer(
             TraceLayer::new_for_http()
                 .make_span_with(DefaultMakeSpan::new().level(Level::DEBUG))
                 .on_request(DefaultOnRequest::new().level(Level::DEBUG))
-                .on_response(DefaultOnResponse::new().level(Level::DEBUG)),
+                .on_response(DefaultOnResponse::new().level(Level::DEBUG))
+                .on_failure(DefaultOnFailure::new().level(Level::DEBUG)),
         )
         .layer(
             CorsLayer::new()
@@ -108,11 +109,6 @@ pub async fn run_server(
         "HTTP server listening on http://{address}",
         address = listener.local_addr()?
     );
-    info!("API endpoints:");
-    info!("  GET /fees - Current fee estimates");
-    info!("  GET /fees/target/{{num_blocks}} - Fee estimates for specific target");
-    info!("  GET /historical_fee?timestamp={{unix_ts}} - Historical fee estimates");
-    info!("  GET /health - Health check");
 
     let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let open = GracefulShutdown::new();

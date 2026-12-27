@@ -120,7 +120,14 @@ impl SnapshotStore {
             if !date_dir.is_dir() {
                 continue;
             }
-            for entry in fs::read_dir(&date_dir)? {
+            let entries = match fs::read_dir(&date_dir) {
+                Ok(entries) => entries,
+                Err(e) => {
+                    warn!("Skipping the snapshots of {date}: {e}");
+                    continue;
+                }
+            };
+            for entry in entries {
                 let path = entry?.path();
                 let in_range = path
                     .extension()
@@ -169,25 +176,19 @@ impl SnapshotStore {
         let mut deleted_count = 0;
 
         for entry in fs::read_dir(&self.data_dir)? {
-            let entry = entry?;
-            let path = entry.path();
-
-            if path.is_dir() {
-                // Parse directory name as date
-                if let Some(dir_name) = path.file_name().and_then(|n| n.to_str()) {
-                    if let Ok(dir_date) = Date::strptime("%Y-%m-%d", dir_name) {
-                        if dir_date < cutoff_date {
-                            // One that can't be deleted must not keep all the others.
-                            match fs::remove_dir_all(&path) {
-                                Ok(()) => {
-                                    deleted_count += 1;
-                                    info!("Deleted old snapshot directory: {dir_name}");
-                                }
-                                Err(e) => warn!("Failed to delete {dir_name}: {e}"),
-                            }
-                        }
-                    }
+            let path = entry?.path();
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let is_old = Date::strptime("%Y-%m-%d", &*name).is_ok_and(|date| date < cutoff_date);
+            if !is_old || !path.is_dir() {
+                continue;
+            }
+            // One that can't be deleted must not keep all the others.
+            match fs::remove_dir_all(&path) {
+                Ok(()) => {
+                    deleted_count += 1;
+                    info!("Deleted old snapshot directory: {name}");
                 }
+                Err(e) => warn!("Failed to delete {name}: {e}"),
             }
         }
 
@@ -196,14 +197,8 @@ impl SnapshotStore {
 
     /// Extracts timestamp from snapshot filename
     fn extract_timestamp_from_filename(path: &Path) -> Option<i64> {
-        let filename = path.file_stem()?.to_str()?;
-        let parts: Vec<&str> = filename.split('_').collect();
-
-        if parts.len() >= 2 {
-            parts.last()?.parse().ok()
-        } else {
-            None
-        }
+        let (_, timestamp) = path.file_stem()?.to_str()?.rsplit_once('_')?;
+        timestamp.parse().ok()
     }
 }
 
@@ -244,6 +239,7 @@ mod tests {
     use super::*;
     use jiff::SignedDuration;
     use pretty_assertions::assert_eq;
+    use std::os::unix::fs::PermissionsExt;
     use tempfile::TempDir;
 
     fn store() -> (SnapshotStore, TempDir) {
@@ -306,6 +302,22 @@ mod tests {
         fs::write(name(106).with_extension("json.tmp"), &whole).unwrap();
         let read = store.get_snapshots(time - DAY, time).unwrap();
         assert_eq!(heights(read), [100]);
+    }
+
+    #[test]
+    fn a_day_that_cannot_be_opened_does_not_hide_the_others() {
+        let (store, dir) = store();
+        let time = time("2026-06-15T12:00:00Z");
+        for (height, time) in [(100, time - DAY), (101, time)] {
+            store.save_snapshot(&snapshot(height, time)).unwrap();
+        }
+        let closed = dir.path().join("2026-06-14");
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+        let root = fs::read_dir(&closed).is_ok();
+        let read = store.get_snapshots(time - DAY, time).unwrap();
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+        // Nothing is closed to root.
+        assert_eq!(heights(read), if root { vec![100, 101] } else { vec![101] });
     }
 
     #[test]
@@ -419,7 +431,6 @@ mod tests {
 
     #[test]
     fn a_folder_that_cannot_be_deleted_does_not_keep_the_others() {
-        use std::os::unix::fs::PermissionsExt;
         let (store, dir) = store();
         let path = |day: usize| dir.path().join(format!("2020-01-{day:02}"));
         let set_mode = |day: usize, mode: u32| {

@@ -4,14 +4,14 @@ use axum::{
     Json,
 };
 use bitcoin_augur::AugurError;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use thiserror::Error;
 use tracing::error;
 
 use crate::service::CollectorError;
 
 /// JSON error response structure
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 pub struct ErrorResponse {
     pub error: String,
     pub message: String,

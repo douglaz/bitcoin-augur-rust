@@ -34,77 +34,16 @@ fn generate_snapshot_history(
 
 fn benchmark_fee_estimation(c: &mut Criterion) {
     let mut group = c.benchmark_group("fee_estimation");
-
-    // Test with different mempool sizes
-    for size in [1000, 10000, 50000, 100000].iter() {
-        let snapshots = generate_snapshot_history(2, *size);
-        let estimator = FeeEstimator::new();
-
-        group.bench_with_input(BenchmarkId::new("transactions", size), size, |b, _| {
+    let estimator = FeeEstimator::new();
+    for num_snapshots in [10, 50, 100, 144] {
+        let snapshots = generate_snapshot_history(num_snapshots, 10000);
+        let id = BenchmarkId::new("snapshots", num_snapshots);
+        group.bench_function(id, |b| {
             b.iter(|| estimator.calculate_estimates(&snapshots, None));
         });
     }
-
     group.finish();
 }
 
-fn benchmark_multi_snapshot_estimation(c: &mut Criterion) {
-    let mut group = c.benchmark_group("multi_snapshot_estimation");
-
-    // Test with different numbers of snapshots
-    for num_snapshots in [10, 50, 100, 144].iter() {
-        let snapshots = generate_snapshot_history(*num_snapshots, 10000);
-        let estimator = FeeEstimator::new();
-
-        group.bench_with_input(
-            BenchmarkId::new("snapshots", num_snapshots),
-            num_snapshots,
-            |b, _| {
-                b.iter(|| estimator.calculate_estimates(&snapshots, None));
-            },
-        );
-    }
-
-    group.finish();
-}
-
-// Bucket creation is tested implicitly through fee estimation
-// since it's an internal implementation detail
-
-fn benchmark_confidence_levels(c: &mut Criterion) {
-    let mut group = c.benchmark_group("confidence_levels");
-
-    let snapshots = generate_snapshot_history(50, 10000);
-
-    // Test different confidence levels
-    for confidence in [0.05, 0.2, 0.5, 0.8, 0.95].iter() {
-        let estimator = FeeEstimator::with_config(
-            vec![*confidence],
-            FeeEstimator::DEFAULT_BLOCK_TARGETS.to_vec(),
-            Duration::from_secs(30 * 60),
-            Duration::from_secs(24 * 60 * 60),
-        )
-        .expect("Valid config");
-
-        group.bench_with_input(
-            BenchmarkId::new("confidence", format!("{:.2}", confidence)),
-            confidence,
-            |b, _| {
-                b.iter(|| estimator.calculate_estimates(&snapshots, None));
-            },
-        );
-    }
-
-    group.finish();
-}
-
-// Poisson calculation is tested implicitly through fee estimation
-// since it's an internal implementation detail
-
-criterion_group!(
-    benches,
-    benchmark_fee_estimation,
-    benchmark_multi_snapshot_estimation,
-    benchmark_confidence_levels
-);
+criterion_group!(benches, benchmark_fee_estimation);
 criterion_main!(benches);
