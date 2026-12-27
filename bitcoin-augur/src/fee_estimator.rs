@@ -1,4 +1,5 @@
 use jiff::Timestamp;
+use ndarray::Array1;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -38,6 +39,19 @@ pub struct FeeEstimator {
     /// The lowest bucket that counts, and the lowest one that is quoted.
     bucket_min: i32,
     calculator: FeeCalculator,
+}
+
+/// What [`FeeEstimator::prepare`] found in the snapshots. Estimates from it are cheap, for any number
+/// of block targets. The default is a history without snapshots.
+#[derive(Debug, Clone, Default)]
+pub struct PreparedHistory(Option<Prepared>);
+
+#[derive(Debug, Clone)]
+struct Prepared {
+    timestamp: Timestamp,
+    mempool: Array1<f64>,
+    short_inflows: Option<Array1<f64>>,
+    long_inflows: Option<Array1<f64>>,
 }
 
 impl FeeEstimator {
@@ -175,6 +189,30 @@ impl FeeEstimator {
         snapshots: &[MempoolSnapshot],
         num_blocks: Option<f64>,
     ) -> Result<FeeEstimate> {
+        self.estimate_prepared(&self.prepare(snapshots), num_blocks)
+    }
+
+    /// Does the part of [`calculate_estimates`](Self::calculate_estimates) that is the same for
+    /// every block target, and takes nearly all of its time.
+    pub fn prepare(&self, snapshots: &[MempoolSnapshot]) -> PreparedHistory {
+        let mut snapshots: Vec<&MempoolSnapshot> = snapshots.iter().collect();
+        snapshots.sort_by_key(|snapshot| snapshot.timestamp);
+        let inflows = |window| calculate_inflows(&snapshots, window, self.bucket_min);
+        PreparedHistory(snapshots.last().map(|latest| Prepared {
+            timestamp: latest.timestamp,
+            mempool: dense_buckets(latest, self.bucket_min),
+            short_inflows: inflows(self.short_term_window),
+            long_inflows: inflows(self.long_term_window),
+        }))
+    }
+
+    /// Like [`calculate_estimates`](Self::calculate_estimates), from a history that this same
+    /// estimator has prepared.
+    pub fn estimate_prepared(
+        &self,
+        history: &PreparedHistory,
+        num_blocks: Option<f64>,
+    ) -> Result<FeeEstimate> {
         let custom_calculator = match num_blocks {
             None => None,
             Some(blocks) if (Self::MIN_NUM_BLOCKS..=Self::MAX_BLOCK_TARGET).contains(&blocks) => {
@@ -190,17 +228,13 @@ impl FeeEstimator {
         };
         let calculator = custom_calculator.as_ref().unwrap_or(&self.calculator);
 
-        let mut snapshots: Vec<&MempoolSnapshot> = snapshots.iter().collect();
-        snapshots.sort_by_key(|snapshot| snapshot.timestamp);
-        let Some(&latest) = snapshots.last() else {
+        let Some(history) = &history.0 else {
             return Ok(FeeEstimate::empty(Timestamp::now()));
         };
-
-        let inflows = |window| calculate_inflows(&snapshots, window, self.bucket_min);
         let fee_rates = calculator.get_fee_estimates(
-            &dense_buckets(latest, self.bucket_min),
-            inflows(self.short_term_window).as_ref(),
-            inflows(self.long_term_window).as_ref(),
+            &history.mempool,
+            history.short_inflows.as_ref(),
+            history.long_inflows.as_ref(),
         );
 
         let mut estimates = BTreeMap::new();
@@ -216,7 +250,7 @@ impl FeeEstimator {
                 estimates.insert(blocks, BlockTarget::new(blocks, probabilities));
             }
         }
-        Ok(FeeEstimate::new(estimates, latest.timestamp))
+        Ok(FeeEstimate::new(estimates, history.timestamp))
     }
 }
 

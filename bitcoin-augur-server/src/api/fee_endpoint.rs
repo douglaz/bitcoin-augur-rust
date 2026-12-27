@@ -28,7 +28,7 @@ pub async fn get_fee_for_target(
     Path(num_blocks): Path<f64>,
     State(collector): State<Arc<MempoolCollector>>,
 ) -> Result<Json<FeeEstimateResponse>, ApiError> {
-    // Refuse before using up a calculation. NaN is outside every range.
+    // NaN is outside every range.
     const MIN: f64 = FeeEstimator::MIN_NUM_BLOCKS;
     const MAX: f64 = FeeEstimator::MAX_BLOCK_TARGET;
     if !(MIN..=MAX).contains(&num_blocks) {
@@ -37,10 +37,7 @@ pub async fn get_fee_for_target(
         )));
     }
 
-    // Asked before too: a collection during the calculation must not make old fees look fresh.
-    let was_stale = collector.problem().await.is_some();
-    let estimate = collector.get_estimate_for_blocks(num_blocks).await?;
-    let stale = was_stale || collector.problem().await.is_some();
+    let (estimate, stale) = collector.get_estimate_for_blocks(num_blocks).await?;
     Ok(Json(transform_fee_estimate(
         estimate,
         collector.network(),
