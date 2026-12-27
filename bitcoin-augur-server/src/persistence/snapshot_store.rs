@@ -123,8 +123,8 @@ impl SnapshotStore {
         Ok(snapshots)
     }
 
-    /// Like `get_snapshots`, but reads only what an estimate compares, about a tenth of the files
-    /// at one every 30 seconds: of every block height the last snapshot, and the first one in each of the `windows` before the
+    /// Like `get_snapshots`, but reads only what an estimate compares, typically about a tenth
+    /// of the files at one every 30 seconds: of every block height the last snapshot, and the first one in each of the `windows` before the
     /// latest snapshot of all.
     pub fn get_compared_snapshots(
         &self,
@@ -389,7 +389,8 @@ mod tests {
                 time.as_second()
             )));
         }
-        // In the second in which the short window starts: before, after and exactly at its start
+        // In the second in which the short window starts: before, after and exactly at its
+        // start, and one exactly at the start of the long window
         let half_hour = end - windows[0];
         let ms = SignedDuration::from_millis;
         for (height, time, weight) in [
@@ -398,6 +399,7 @@ mod tests {
             (2000, half_hour + ms(600_000), 90_000_000),
             (3000, half_hour, 0),
             (3000, half_hour + ms(500_000), 80_000_000),
+            (821, end - windows[1], 0),
         ] {
             let bucket = 300 + height as i32 / 100;
             let snapshot = MempoolSnapshot::new(height, time, [(bucket, weight)].into());
@@ -418,6 +420,9 @@ mod tests {
         for minutes in 0..12 {
             compare(end - SignedDuration::from_secs(minutes * 61));
         }
+        let compared = store.get_compared_snapshots(end - DAY, end, windows);
+        let times: Vec<_> = compared.unwrap().iter().map(|s| s.timestamp).collect();
+        assert!(windows.iter().all(|w| times.contains(&(end - *w))));
         let (read, all) = compare(end);
         assert!(read * 3 < all, "{read} of {all}");
         // Damaged files next to whole ones, the newest of all among them

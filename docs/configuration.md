@@ -106,8 +106,7 @@ Start the node with `MALLOC_ARENA_MAX=1` in its environment, and the threads sha
 [describes it](https://github.com/bitcoin/bitcoin/blob/v30.2/doc/reduce-memory.md#linux-specific) and expects little or no
 effect on speed.
 
-The server itself keeps the snapshots of 24 hours in memory. An interval of 1 second in place of 30 takes up to about 30
-times as much, and as many times the files.
+The server itself keeps the snapshots of 24 hours in memory and each in a file on the disk. A shorter interval makes more of them.
 
 ## Access
 
