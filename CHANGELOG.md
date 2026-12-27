@@ -2,24 +2,26 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0, a new minor version may need changes from its users.
 
-## Unreleased
+## 0.3.0
+
+What you may have to change: `collector.interval_ms` must be at least 1000, and `FeeEstimator::with_config` refuses two block targets with the same whole number.
 
 ### Changed
 
 - Fees for a single target are no longer refused when more than eight are asked for at once. The part of the calculation that all targets share is done once per collection. The fees are the same.
 - The library has `FeeEstimator::prepare` and `estimate_prepared`, for many estimates from the same snapshots.
 - A past fee reads the snapshots that its calculation compares, not all of the 24 hours before it. With one every 30 seconds this is typically about a tenth of the files. The fees are the same.
-- A collection interval of less than a second is refused. Stored snapshots have whole seconds in their names, so they replaced each other.
+- A collection interval of less than a second is refused. Stored snapshots have whole seconds in their names, so those of the same second and block height replaced each other.
 - When opening a day folder of stored snapshots fails, the server warns and uses the other days. Before, past fees whose time reached that day failed, and a start could load no history.
 - The block targets in an answer are in the order of their numbers.
 - When the height of the chain changes while the node lists its transactions, the server lists them again, up to five times in all. Before, the fees could be slightly too low.
-- Deleting old snapshots keeps yesterday's, also with 0 days.
-- Stored snapshots take less space on the disk. Old files still load.
+- Deleting old snapshots keeps yesterday's, also with `cleanup_days: 0`. 0.2.1 deletes them, so set at least 1 before you go back to it.
+- Stored snapshots take less space on the disk. Old files still load, and 0.2.1 reads the new ones.
 - `FeeEstimator::with_config` refuses two block targets with the same whole number, such as 6.2 and 6.7. Only one of them was in the estimate.
 
 ### Documentation
 
-- How to keep a node with many RPC threads from holding gigabytes of memory for its answers: [Memory of the node](https://github.com/douglaz/bitcoin-augur-rust/blob/master/docs/configuration.md#memory-of-the-node).
+- How to keep a node with many RPC threads from holding gigabytes of memory for its answers: [Memory of the node](https://github.com/douglaz/bitcoin-augur-rust/blob/v0.3.0/docs/configuration.md#memory-of-the-node).
 
 ## 0.2.1
 
