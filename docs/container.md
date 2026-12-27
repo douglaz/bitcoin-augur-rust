@@ -1,7 +1,7 @@
 # Container image
 
 `ghcr.io/douglaz/bitcoin-augur-rust` holds the static server binary and an empty data folder, and nothing else: no shell and no
-tools. It is for `x86_64` Linux. Each release has three tags: the version such as `0.2.0`, `0.2` for its newest patch, and
+tools. It is for `x86_64` Linux. Each release has three tags: the version such as `0.2.1`, `0.2` for its newest patch, and
 `latest`.
 
 - The server runs as user and group 65532.
@@ -22,7 +22,7 @@ docker run --detach --name augur --restart unless-stopped \
   --publish 127.0.0.1:8080:8080 --volume augur-data:/data \
   --env AUGUR_BITCOIN_RPC_USERNAME --env AUGUR_BITCOIN_RPC_PASSWORD \
   --env AUGUR_BITCOIN_RPC_URL=http://192.0.2.10:8332 \
-  ghcr.io/douglaz/bitcoin-augur-rust:0.2.0
+  ghcr.io/douglaz/bitcoin-augur-rust:0.2.1
 ```
 
 With `http://` anyone between the two machines can read the login. Use a network that you trust, a tunnel or `https://`.
@@ -37,7 +37,7 @@ An `https://` address of a node needs a certificate from a public authority. Oth
 ```yaml
 services:
   augur:
-    image: ghcr.io/douglaz/bitcoin-augur-rust:0.2.0
+    image: ghcr.io/douglaz/bitcoin-augur-rust:0.2.1
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -72,7 +72,7 @@ spec:
     fsGroup: 65532 # so that the server can write to the volume
   containers:
     - name: augur
-      image: ghcr.io/douglaz/bitcoin-augur-rust:0.2.0
+      image: ghcr.io/douglaz/bitcoin-augur-rust:0.2.1
       env:
         - name: AUGUR_BITCOIN_RPC_URL
           value: http://bitcoind:8332

@@ -2,7 +2,9 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0, a new minor version may need changes from its users.
 
-## Unreleased
+## 0.2.1
+
+**Update if clients that you do not trust can reach the server directly.** Any of them can block it for everybody.
 
 ### Fixed
 
