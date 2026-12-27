@@ -6,9 +6,9 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0, a new min
 
 ### Changed
 
-- A past fee reads only the snapshots that its calculation compares, not all of the 24 hours before it. The fees are the same.
+- A past fee reads the snapshots that its calculation compares, not all of the 24 hours before it. At one snapshot every 30 seconds this is about a tenth of the files. The fees are the same.
 - A collection interval of less than a second is refused. Stored snapshots have whole seconds in their names, so they replaced each other.
-- A day of stored snapshots that cannot be opened no longer makes past fees fail, or a start without any history. It is skipped with a warning.
+- When opening a day folder of stored snapshots fails, the server warns and uses the other days. Before, past fees whose time reached that day failed, and a start could load no history.
 - The block targets in an answer are in the order of their numbers.
 
 ### Documentation

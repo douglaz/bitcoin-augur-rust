@@ -113,7 +113,7 @@ impl SnapshotStore {
     ) -> Result<Vec<MempoolSnapshot>, PersistenceError> {
         let files = self.files(start, end)?.into_values().flatten();
         let mut snapshots: Vec<_> = files.filter_map(|(_, path)| read(&path)).collect();
-        snapshots.sort_by_key(|s| s.timestamp);
+        snapshots.sort_by_key(|s| (s.timestamp, s.block_height));
 
         debug!(
             "Retrieved {count} snapshots from {start} to {end}",
@@ -123,8 +123,8 @@ impl SnapshotStore {
         Ok(snapshots)
     }
 
-    /// Like `get_snapshots`, but reads only what an estimate compares, about a tenth of a day: of
-    /// every block height the last snapshot, and the first one in each of the `windows` before the
+    /// Like `get_snapshots`, but reads only what an estimate compares, about a tenth of the files
+    /// at one every 30 seconds: of every block height the last snapshot, and the first one in each of the `windows` before the
     /// latest snapshot of all.
     pub fn get_compared_snapshots(
         &self,
@@ -147,7 +147,7 @@ impl SnapshotStore {
                 snapshots.extend(read.find(|s| s.timestamp >= start));
             }
         }
-        snapshots.sort_by_key(|s| s.timestamp);
+        snapshots.sort_by_key(|s| (s.timestamp, s.block_height));
         Ok(snapshots)
     }
 
@@ -389,15 +389,18 @@ mod tests {
                 time.as_second()
             )));
         }
-        // In the second in which the short window starts: one before the start, one after it
+        // In the second in which the short window starts: before, after and exactly at its start
         let half_hour = end - windows[0];
         let ms = SignedDuration::from_millis;
         for (height, time, weight) in [
             (900, half_hour - ms(300), 0),
             (2000, half_hour + ms(200), 0),
             (2000, half_hour + ms(600_000), 90_000_000),
+            (3000, half_hour, 0),
+            (3000, half_hour + ms(500_000), 80_000_000),
         ] {
-            let snapshot = MempoolSnapshot::new(height, time, [(350, weight)].into());
+            let bucket = 300 + height as i32 / 100;
+            let snapshot = MempoolSnapshot::new(height, time, [(bucket, weight)].into());
             store.save_snapshot(&snapshot).unwrap();
         }
         let estimator = bitcoin_augur::FeeEstimator::new();

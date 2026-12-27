@@ -48,7 +48,7 @@ server refuses such a value and names the setting.
 
 The server does not start with a setting it can't use. The error names the setting. Examples are an unknown key in the
 file, a named file that is missing, a time limit of 0, a negative number of days, and an interval of less than a second or of
-30 minutes or more. With 30 minutes there would never be a quote.
+30 minutes or more.
 
 ## The data folder
 
@@ -97,16 +97,17 @@ mempool. After a failure the server tries again at the next interval, and only a
 
 ## Memory of the node
 
-On Linux each RPC thread of Bitcoin Core can keep the memory that its largest answer took, and every collection may meet another
-thread. The list of a mempool with 160,000 transactions left about 60 MB in each thread of one node. With the 16 threads that are
-the default this is about 1 GB, with `rpcthreads=64` about 4 GB, and it grows with the mempool.
+On Linux with glibc, the usual C library, each RPC thread of Bitcoin Core can keep the memory that its largest answer took, and
+every collection may meet another thread. The list of a mempool with 160,000 transactions left about 60 MB in each thread of one
+node. With 16 threads, the default since Bitcoin Core 29, this is about 1 GB, with `rpcthreads=64` about 4 GB, and it grows with
+the mempool.
 
 Start the node with `MALLOC_ARENA_MAX=1` in its environment, and the threads share this memory. Bitcoin Core
 [describes it](https://github.com/bitcoin/bitcoin/blob/v30.2/doc/reduce-memory.md#linux-specific) and expects little or no
 effect on speed.
 
-The server itself keeps the snapshots of 24 hours in memory. An interval of 1 second in place of 30 takes 30 times as much, and 30
-times as many files.
+The server itself keeps the snapshots of 24 hours in memory. An interval of 1 second in place of 30 takes up to about 30
+times as much, and as many times the files.
 
 ## Access
 
