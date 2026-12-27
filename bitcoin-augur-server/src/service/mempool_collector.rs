@@ -132,7 +132,8 @@ impl MempoolCollector {
             this.record(MempoolSnapshot::from_transactions(
                 mempool.transactions,
                 mempool.height,
-                mempool.time,
+                // The clock may have been set back meanwhile.
+                mempool.time.min(Timestamp::now()),
             ))
         })
         .await?

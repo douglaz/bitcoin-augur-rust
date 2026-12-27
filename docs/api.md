@@ -56,7 +56,7 @@ answer is a `503` error; try again.
 
 - before the first successful collection;
 - when none has succeeded for three collection intervals, or for 90 seconds if that is longer. A collection also fails while the
-  node is still syncing, knows of more than one block that it does not have yet, or is loading its saved mempool, because its fees would be too low, and when the node is on another network
+  node is still syncing, is more than one block behind the newest block header it knows, or is loading its saved mempool, because its fees would be too low, and when the node is on another network
   than the stored snapshots.
 
 The server can't see that a mempool is thinner than those of other nodes. After hours without a connection, or a start without its
@@ -81,7 +81,8 @@ Messages never hold addresses, paths or credentials.
 ## Connections
 
 The server speaks HTTP/1.1. It serves 400 connections at once, and more have to wait. It closes a connection
-after one answer, when no complete request has come within 30 seconds, and after 60 seconds in any case.
+after one answer, when no complete request has come within 30 seconds, and 60 seconds after it accepted it in any case. Clients
+must not send a second request over it. The head of a request may have 16 KiB; a longer one gets the status `431`.
 
 There is no limit for a single client, so one can still take all connections by opening new ones all the time. Put a web server
 that limits each client in front of it when strangers can reach it, and one that keeps answers for a while when many clients come.

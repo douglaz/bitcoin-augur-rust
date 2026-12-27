@@ -312,8 +312,8 @@ impl BitcoinRpcClient {
             let answers = self.call(calls.into_iter(), &login, start).await?;
             // The mempool is nearly empty in both states, so the fees would look right and be too low.
             let info: BlockchainInfo = answers[0].read()?;
-            // A node that was off for hours says `false` there, but knows of blocks that it does not have.
-            // One missing block is normal for a moment.
+            // A node that was off for some hours says `false` there while it catches up with the headers.
+            // One block behind them is normal for a moment.
             if info.initialblockdownload || info.headers > info.blocks.saturating_add(1) {
                 return Err(RpcError::Syncing);
             }
@@ -442,7 +442,8 @@ mod tests {
         let expected = [(400, 0), (600, 116), (1000, 1000)];
         let expected = expected.map(|(weight, fee)| MempoolTransaction::new(weight, fee));
         assert_eq!(read.transactions, expected);
-        assert_eq!(fetch(answer(json!({}))).await.unwrap().transactions, []);
+        let empty = fetch(answer(json!({}))).await.unwrap();
+        assert_eq!((empty.height, empty.transactions), (850_000, vec![]));
     }
 
     #[tokio::test]
@@ -570,6 +571,7 @@ mod tests {
         for (headers, behind) in [(850_001, false), (850_002, true)] {
             let chain = json!({"chain": "main", "blocks": 850_000, "headers": headers, "initialblockdownload": false});
             let result = fetch(move |r: &Request| node::answer(r, &chain, true, &json!({}))).await;
+            assert_eq!(result.is_err(), behind);
             assert_eq!(matches!(result, Err(RpcError::Syncing)), behind);
         }
     }
@@ -580,6 +582,7 @@ mod tests {
             let long = ResponseTemplate::new(200).set_body_string(" ".repeat(size));
             let error = fetch(long).await.unwrap_err();
             assert_eq!(matches!(error, RpcError::TooLong), refused, "{error}");
+            assert_eq!(matches!(error, RpcError::JsonError(_)), !refused, "{error}");
         }
     }
 

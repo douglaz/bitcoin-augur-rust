@@ -154,11 +154,10 @@ async fn health_and_fees_tell_when_collections_fail() -> anyhow::Result<()> {
 }
 
 /// Serves on a free port and returns it.
-async fn listen(server: &Server) -> anyhow::Result<u16> {
+async fn listen(app: axum::Router) -> anyhow::Result<u16> {
     let port = std::net::TcpListener::bind("127.0.0.1:0")?
         .local_addr()?
         .port();
-    let app = create_app(server.collector.clone());
     tokio::spawn(run_server(app, "127.0.0.1", port, std::future::pending()));
     while TcpStream::connect(("127.0.0.1", port)).await.is_err() {
         tokio::task::yield_now().await;
@@ -170,7 +169,7 @@ async fn listen(server: &Server) -> anyhow::Result<u16> {
 #[tokio::test(start_paused = true)]
 async fn clients_that_never_read_are_closed() -> anyhow::Result<()> {
     let server = Server::new(Duration::from_secs(30)).await?;
-    let port = listen(&server).await?;
+    let port = listen(create_app(server.collector.clone())).await?;
     let mut client = TcpStream::connect(("127.0.0.1", port)).await?;
     let requests = b"GET /health HTTP/1.1\r\nHost: a\r\n\r\n".repeat(1000);
     let closed = async { while client.write_all(&requests).await.is_ok() {} };
@@ -178,11 +177,27 @@ async fn clients_that_never_read_are_closed() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[tokio::test(start_paused = true)]
+async fn no_connection_is_open_for_more_than_a_minute() -> anyhow::Result<()> {
+    let never = || std::future::pending::<()>();
+    let port = listen(axum::Router::new().route("/", axum::routing::get(never))).await?;
+    let start = Instant::now();
+    let mut client = TcpStream::connect(("127.0.0.1", port)).await?;
+    client
+        .write_all(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n")
+        .await?;
+    let mut answer = Vec::new();
+    let closed = client.read_to_end(&mut answer);
+    tokio::time::timeout(Duration::from_secs(100), closed).await??;
+    assert_eq!((start.elapsed().as_secs(), answer.len()), (60, 0));
+    Ok(())
+}
+
 /// Clients that vanish or mean harm must not use up the open files of the process.
 #[tokio::test(start_paused = true)]
 async fn silent_clients_are_limited_and_closed() -> anyhow::Result<()> {
     let server = Server::new(Duration::from_secs(30)).await?;
-    let port = listen(&server).await?;
+    let port = listen(create_app(server.collector.clone())).await?;
     let connect = || TcpStream::connect(("127.0.0.1", port));
 
     let start = Instant::now();
