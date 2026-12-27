@@ -381,10 +381,10 @@ mod tests {
     #[test]
     fn flag_wins_over_environment_over_file_over_default() {
         let urls = [
-            "http://localhost:8332/",
-            "http://localhost:1/",
-            "http://localhost:2/",
-            "http://localhost:3/",
+            "http://localhost:8332",
+            "http://localhost:1",
+            "http://localhost:2",
+            "http://localhost:3",
         ];
         let filters = [
             "bitcoin_augur_server=info,bitcoin_augur=info",
@@ -593,6 +593,11 @@ mod tests {
         let config = load(&["--rpc-username=u", "--rpc-password=hunter2"], &[], "").unwrap();
         assert!(format!("{config:?} {config:#?}").contains("[redacted]"));
         assert!(!format!("{config:?} {config:#?}").contains("hunter2"));
+
+        let url = "--rpc-url=https://node:81/hunter2?key=hunter2";
+        let token = load(&[url, "--rpc-username=u", "--rpc-password=p"], &[], "").unwrap();
+        let shown = format!("{token:?} {token:#?}");
+        assert!(shown.contains("https://node:81") && !shown.contains("hunter2"));
 
         let in_url = "bitcoin_rpc: {url: 'http://u:hunter2@localhost:8332'}";
         assert!(!error(&[], &[], in_url).contains("hunter2"));

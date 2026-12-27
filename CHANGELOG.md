@@ -2,6 +2,17 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0, a new minor version may need changes from its users.
 
+## Unreleased
+
+### Fixed
+
+- A client that sent many requests and never read the answers kept its connection for ever. 400 of them stopped `/fees` and `/health` for everybody else. Now the server closes a connection after one answer, and after 60 seconds in any case. A client that sends several requests over one connection has to open a new one for each.
+- `/historical_fee` marks fees with `"stale": true` when they were too old to trust at the time asked for, as `/fees` does.
+- A snapshot has the time at which the node was asked for its transactions. It was the time after the download, so the fees could be too high for a while after a start with a slow connection to the node.
+- A collection fails while the node knows of more than one block that it does not have yet. Such a node, for example after some hours off, still lists transactions that are already in a block.
+- An access token in the path or the query of `bitcoin_rpc.url` stays out of the log.
+- An answer of the node that is longer than 256 MiB is refused. It could use up the memory of the machine.
+
 ## 0.2.0
 
 **Update if you run 0.1.0 against a node with a memory limit.** 0.1.0 can make a Bitcoin node run out of memory.

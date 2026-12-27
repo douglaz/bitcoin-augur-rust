@@ -45,6 +45,7 @@ Eight of these are calculated at the same time. Beyond that the answer is a `503
 
 The fees as they would have been quoted at a Unix time, from the snapshots stored in the 24 hours before it. The time must be
 in the last 365 days, and snapshots are deleted after 30 days unless `persistence.cleanup_days` says otherwise.
+When the newest of them was already too old to trust at that time, the answer has `"stale": true`, as `/fees` had it.
 
 Without a quote for that time the answer is a `404` error. Two of these are calculated at the same time. Beyond that the
 answer is a `503` error; try again.
@@ -55,7 +56,7 @@ answer is a `503` error; try again.
 
 - before the first successful collection;
 - when none has succeeded for three collection intervals, or for 90 seconds if that is longer. A collection also fails while the
-  node is still syncing or loading its saved mempool, because its fees would be too low, and when the node is on another network
+  node is still syncing, knows of more than one block that it does not have yet, or is loading its saved mempool, because its fees would be too low, and when the node is on another network
   than the stored snapshots.
 
 The server can't see that a mempool is thinner than those of other nodes. After hours without a connection, or a start without its
@@ -79,8 +80,11 @@ Messages never hold addresses, paths or credentials.
 
 ## Connections
 
-The server speaks HTTP/1.1. It serves 400 connections at once, and more have to wait. It closes a connection on which no complete
-request has come for 30 seconds. Put a web server that keeps answers for a while in front of it when more clients come.
+The server speaks HTTP/1.1. It serves 400 connections at once, and more have to wait. It closes a connection
+after one answer, when no complete request has come within 30 seconds, and after 60 seconds in any case.
+
+There is no limit for a single client, so one can still take all connections by opening new ones all the time. Put a web server
+that limits each client in front of it when strangers can reach it, and one that keeps answers for a while when many clients come.
 
 ## Access
 

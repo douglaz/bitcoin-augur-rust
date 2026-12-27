@@ -3,6 +3,7 @@
 mod rpc_client;
 
 use bitcoin_augur::MempoolTransaction;
+use jiff::Timestamp;
 
 pub use rpc_client::{BitcoinRpcClient, BitcoinRpcConfig, RpcAuth, RpcError};
 
@@ -12,6 +13,8 @@ pub struct Mempool {
     /// The network, such as `main` or `signet`
     pub chain: String,
     pub height: u32,
+    /// When the node was asked for the list of transactions
+    pub time: Timestamp,
     pub transactions: Vec<MempoolTransaction>,
 }
 
@@ -30,6 +33,7 @@ impl BitcoinClient {
             Self::Mock => Ok(Mempool {
                 chain: "test mode".to_string(),
                 height: 850_000,
+                time: Timestamp::now(),
                 // 4, 8 and 12 sat/vB
                 transactions: [2000, 4000, 6000]
                     .map(|fee| MempoolTransaction::new(2000, fee))

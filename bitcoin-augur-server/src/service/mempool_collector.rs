@@ -132,7 +132,7 @@ impl MempoolCollector {
             this.record(MempoolSnapshot::from_transactions(
                 mempool.transactions,
                 mempool.height,
-                Timestamp::now(),
+                mempool.time,
             ))
         })
         .await?
@@ -190,8 +190,13 @@ impl MempoolCollector {
         self.problem_in(&*self.status.read().await)
     }
 
+    /// The age from which on fees can't be trusted
+    fn max_age(&self) -> Duration {
+        self.interval.saturating_mul(3).max(Duration::from_secs(90))
+    }
+
     fn problem_in(&self, status: &Status) -> Option<String> {
-        let limit = self.interval.saturating_mul(3).max(Duration::from_secs(90));
+        let limit = self.max_age();
         let problem = match status.last_success.map(|time| time.elapsed()) {
             Some(age) if age < limit => return None,
             Some(age) => format!(
@@ -232,14 +237,17 @@ impl MempoolCollector {
         .await
     }
 
-    /// Gets fee estimate for a time in the past, from the 24 hours before it
+    /// Gets the fee estimate for a time in the past, from the 24 hours before it, and whether it was
+    /// too old to trust at that time
     pub async fn get_estimate_for_time(
         self: &Arc<Self>,
         time: Timestamp,
-    ) -> Result<FeeEstimate, CollectorError> {
+    ) -> Result<(FeeEstimate, bool), CollectorError> {
         self.limited(&self.history_reads, move |this| {
             let snapshots = this.snapshot_store.get_snapshots(time - HISTORY, time)?;
-            Ok(this.fee_estimator.calculate_estimates(&snapshots, None)?)
+            let estimate = this.fee_estimator.calculate_estimates(&snapshots, None)?;
+            let age = time.duration_since(estimate.timestamp).unsigned_abs();
+            Ok((estimate, age >= this.max_age()))
         })
         .await
     }
