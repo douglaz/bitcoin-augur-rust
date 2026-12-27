@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-run=()
-command -v nix >/dev/null && run=(nix develop --command)
-"${run[@]}" cargo fmt --all --check || { echo "Not formatted, or cargo failed (see above). To format: ${run[*]} cargo fmt --all" >&2; exit 1; }
+cargo=(cargo)
+command -v nix >/dev/null && cargo=(nix develop --command cargo)
+"${cargo[@]}" fmt --all --check || { echo "Not formatted, or cargo failed (see above). To format: ${cargo[*]} fmt --all" >&2; exit 1; }

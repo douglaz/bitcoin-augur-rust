@@ -2,6 +2,6 @@
 set -euo pipefail
 
 .githooks/pre-commit
-run=()
-command -v nix >/dev/null && run=(nix develop --command)
-"${run[@]}" cargo clippy --all-targets --all-features -- -D warnings
+cargo=(cargo)
+command -v nix >/dev/null && cargo=(nix develop --command cargo)
+"${cargo[@]}" clippy --all-targets --all-features -- -D warnings

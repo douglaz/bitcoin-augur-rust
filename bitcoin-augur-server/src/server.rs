@@ -55,7 +55,7 @@ pub fn create_app(collector: Arc<MempoolCollector>) -> Router {
         // Add shared state
         .with_state(collector)
         // Add middleware
-        // At the levels above debug a client can't fill the log, or slow others down by it.
+        // Debug, so that a line for every request does not fill the log.
         .layer(
             TraceLayer::new_for_http()
                 .make_span_with(DefaultMakeSpan::new().level(Level::DEBUG))
