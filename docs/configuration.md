@@ -59,6 +59,9 @@ two networks would be wrong. Give each network a folder of its own.
 A folder from before version 0.1.0 has no such file and goes to the first node, so start with the node that it came from. All
 signets count as the same network.
 
+It has a folder for each day in UTC. Those older than `persistence.cleanup_days` are deleted at the start and once a day, except
+yesterday's, which a restart needs. While all of them are older nothing is deleted, because the clock may be wrong.
+
 ## Credentials
 
 Use either a username and a password or a cookie file. The first place in the order above that has any of them decides

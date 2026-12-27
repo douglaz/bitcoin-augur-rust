@@ -10,6 +10,10 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0, a new min
 - A collection interval of less than a second is refused. Stored snapshots have whole seconds in their names, so they replaced each other.
 - When opening a day folder of stored snapshots fails, the server warns and uses the other days. Before, past fees whose time reached that day failed, and a start could load no history.
 - The block targets in an answer are in the order of their numbers.
+- A block that arrives while the node lists its transactions starts the listing again. Before, the fees could be slightly too low.
+- Deleting old snapshots keeps yesterday's, also with 0 days, and all of them while none is newer than the limit. A clock far ahead deleted everything.
+- Stored snapshots take less space on the disk. Old files still load.
+- `FeeEstimator::with_config` refuses two block targets with the same whole number, such as 6.2 and 6.7. Only one of them was in the estimate.
 
 ### Documentation
 

@@ -79,6 +79,7 @@ fn unusable_settings_are_refused() {
     }
     assert!(estimator(&[], &[6.0]).is_err());
     assert!(estimator(&[0.5], &[]).is_err());
+    assert!(estimator(&[0.5], &[6.2, 12.0, 6.7]).is_err());
     for floor in [f64::NAN, f64::INFINITY, -1.0, 0.0, 22_027.0] {
         assert!(
             FeeEstimator::new().with_min_fee_rate(floor).is_err(),

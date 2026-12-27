@@ -97,7 +97,7 @@ impl SnapshotStore {
             timestamp = snapshot.timestamp.as_second()
         ));
 
-        write_whole(&file_path, &serde_json::to_string_pretty(snapshot)?)?;
+        write_whole(&file_path, &serde_json::to_string(snapshot)?)?;
 
         debug!("Saved snapshot to: {path}", path = file_path.display());
 
@@ -194,32 +194,41 @@ impl SnapshotStore {
         self.data_dir.join(utc_date(time).to_string())
     }
 
-    /// Cleans up old snapshots older than the specified number of days
+    /// Deletes the snapshots of days before the last `days_to_keep`, but never those of yesterday,
+    /// which a restart needs
     pub fn cleanup_old_snapshots(&self, days_to_keep: i64) -> Result<usize, PersistenceError> {
         let Some(cutoff_date) = Span::new()
-            .try_days(days_to_keep)
+            .try_days(days_to_keep.max(1))
             .and_then(|days| utc_date(Timestamp::now()).checked_sub(days))
             .ok()
         else {
             // Longer than any calendar
             return Ok(0);
         };
-        let mut deleted_count = 0;
-
+        let mut days = Vec::new();
         for entry in fs::read_dir(&self.data_dir)? {
             let path = entry?.path();
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            let is_old = Date::strptime("%Y-%m-%d", &*name).is_ok_and(|date| date < cutoff_date);
-            if !is_old || !path.is_dir() {
-                continue;
+            if let Ok(date) = Date::strptime("%Y-%m-%d", &*name) {
+                days.push((date, path));
             }
+        }
+        days.retain(|(_, path)| path.is_dir());
+        // With a clock that is far ahead all of them would look old.
+        if !days.is_empty() && days.iter().all(|(date, _)| *date < cutoff_date) {
+            warn!("Deleted no old snapshots, because there are none since {cutoff_date}");
+            return Ok(0);
+        }
+
+        let mut deleted_count = 0;
+        for (date, path) in days.iter().filter(|(date, _)| *date < cutoff_date) {
             // One that can't be deleted must not keep all the others.
-            match fs::remove_dir_all(&path) {
+            match fs::remove_dir_all(path) {
                 Ok(()) => {
                     deleted_count += 1;
-                    info!("Deleted old snapshot directory: {name}");
+                    info!("Deleted old snapshot directory: {date}");
                 }
-                Err(e) => warn!("Failed to delete {name}: {e}"),
+                Err(e) => warn!("Failed to delete {date}: {e}"),
             }
         }
 
@@ -546,6 +555,27 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_keeps_yesterday_and_everything_when_nothing_is_new() {
+        let now = Timestamp::now();
+        for (days, keep, expected) in [
+            ([0, 1, 2], 0, vec![1, 0]),
+            // As with a clock that is ten days ahead
+            ([10, 11, 50], 5, vec![50, 11, 10]),
+        ] {
+            let (store, _dir) = store();
+            for day in days {
+                let snapshot = snapshot(day as u32, now - DAY * day);
+                store.save_snapshot(&snapshot).unwrap();
+            }
+            store.cleanup_old_snapshots(keep).unwrap();
+            assert_eq!(
+                heights(store.get_snapshots(now - DAY * 60, now).unwrap()),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn a_folder_that_cannot_be_deleted_does_not_keep_the_others() {
         let (store, dir) = store();
         let path = |day: usize| dir.path().join(format!("2020-01-{day:02}"));
@@ -556,6 +586,7 @@ mod tests {
             fs::create_dir(path(day)).unwrap();
             fs::write(path(day).join("file"), "").unwrap();
         }
+        store.save_snapshot(&snapshot(1, Timestamp::now())).unwrap();
         (1..=10).for_each(|day| set_mode(day, 0o500));
         let result = store.cleanup_old_snapshots(2);
         // So that the test can remove them
