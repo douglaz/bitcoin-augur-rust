@@ -1,9 +1,11 @@
 use bitcoin_augur::MempoolSnapshot;
 use jiff::{civil::Date, tz::Offset, Span, Timestamp, ToSpan};
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::Duration;
 use thiserror::Error;
 use tracing::{debug, info, warn};
 
@@ -109,8 +111,53 @@ impl SnapshotStore {
         start: Timestamp,
         end: Timestamp,
     ) -> Result<Vec<MempoolSnapshot>, PersistenceError> {
-        let mut snapshots = Vec::new();
+        let files = self.files(start, end)?.into_values().flatten();
+        let mut snapshots: Vec<_> = files.filter_map(|(_, path)| read(&path)).collect();
+        snapshots.sort_by_key(|s| s.timestamp);
 
+        debug!(
+            "Retrieved {count} snapshots from {start} to {end}",
+            count = snapshots.len()
+        );
+
+        Ok(snapshots)
+    }
+
+    /// Like `get_snapshots`, but reads only what an estimate compares, about a tenth of a day: of
+    /// every block height the last snapshot, and the first one in each of the `windows` before the
+    /// latest snapshot of all.
+    pub fn get_compared_snapshots(
+        &self,
+        start: Timestamp,
+        end: Timestamp,
+        windows: [Duration; 2],
+    ) -> Result<Vec<MempoolSnapshot>, PersistenceError> {
+        let mut heights = self.files(start, end)?;
+        let mut snapshots = Vec::new();
+        for files in heights.values_mut() {
+            files.sort();
+            snapshots.extend(std::iter::from_fn(|| files.pop()).find_map(|(_, path)| read(&path)));
+        }
+        if let Some(latest) = snapshots.iter().map(|s| s.timestamp).max() {
+            for (files, window) in heights.values().flat_map(|f| windows.map(|w| (f, w))) {
+                let start = latest - window;
+                // The names have whole seconds, so the first one may still be too early.
+                let first = files.partition_point(|(second, _)| *second < start.as_second());
+                let mut read = files[first..].iter().filter_map(|(_, path)| read(path));
+                snapshots.extend(read.find(|s| s.timestamp >= start));
+            }
+        }
+        snapshots.sort_by_key(|s| s.timestamp);
+        Ok(snapshots)
+    }
+
+    /// The files of a time range with their second, by the block height in their name
+    fn files(
+        &self,
+        start: Timestamp,
+        end: Timestamp,
+    ) -> Result<BTreeMap<String, Vec<(i64, PathBuf)>>, PersistenceError> {
+        let mut files: BTreeMap<_, Vec<_>> = BTreeMap::new();
         let last_date = utc_date(end);
         for date in utc_date(start)
             .series(1.day())
@@ -129,38 +176,22 @@ impl SnapshotStore {
             };
             for entry in entries {
                 let path = entry?.path();
-                let in_range = path
-                    .extension()
-                    .is_some_and(|extension| extension == "json")
-                    && Self::extract_timestamp_from_filename(&path)
-                        .is_some_and(|t| (start.as_second()..=end.as_second()).contains(&t));
-                if in_range {
-                    match Self::read_snapshot(&path) {
-                        Ok(snapshot) => snapshots.push(snapshot),
-                        Err(e) => {
-                            warn!("Skipping snapshot {path}: {e}", path = path.display());
-                        }
-                    }
+                if path.extension().is_none_or(|extension| extension != "json") {
+                    continue;
+                }
+                let Some((height, second)) = parse_name(&path) else {
+                    continue;
+                };
+                if (start.as_second()..=end.as_second()).contains(&second) {
+                    files.entry(height).or_default().push((second, path));
                 }
             }
         }
-
-        snapshots.sort_by_key(|s| s.timestamp);
-
-        debug!(
-            "Retrieved {count} snapshots from {start} to {end}",
-            count = snapshots.len()
-        );
-
-        Ok(snapshots)
+        Ok(files)
     }
 
     fn date_dir(&self, time: Timestamp) -> PathBuf {
         self.data_dir.join(utc_date(time).to_string())
-    }
-
-    fn read_snapshot(path: &Path) -> Result<MempoolSnapshot, PersistenceError> {
-        Ok(compact(serde_json::from_slice(&fs::read(path)?)?))
     }
 
     /// Cleans up old snapshots older than the specified number of days
@@ -194,11 +225,25 @@ impl SnapshotStore {
 
         Ok(deleted_count)
     }
+}
 
-    /// Extracts timestamp from snapshot filename
-    fn extract_timestamp_from_filename(path: &Path) -> Option<i64> {
-        let (_, timestamp) = path.file_stem()?.to_str()?.rsplit_once('_')?;
-        timestamp.parse().ok()
+/// The block height and the second in the name of a snapshot's file
+fn parse_name(path: &Path) -> Option<(String, i64)> {
+    let (height, second) = path.file_stem()?.to_str()?.rsplit_once('_')?;
+    Some((height.to_string(), second.parse().ok()?))
+}
+
+/// Reads a snapshot, or logs why it can't
+fn read(path: &Path) -> Option<MempoolSnapshot> {
+    let snapshot = fs::read(path)
+        .map_err(PersistenceError::from)
+        .and_then(|json| Ok(serde_json::from_slice(&json)?));
+    match snapshot {
+        Ok(snapshot) => Some(compact(snapshot)),
+        Err(e) => {
+            warn!("Skipping snapshot {path}: {e}", path = path.display());
+            None
+        }
     }
 }
 
@@ -318,6 +363,69 @@ mod tests {
         fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
         // Nothing is closed to root.
         assert_eq!(heights(read), if root { vec![100, 101] } else { vec![101] });
+    }
+
+    #[test]
+    fn the_compared_snapshots_give_the_fees_of_all() {
+        let (store, dir) = store();
+        let end = time("2026-06-15T12:00:00.700Z");
+        let windows = [Duration::from_secs(30 * 60), Duration::from_secs(86_400)];
+        // Every two minutes, but always a bit off the second, and a block every 18 minutes. Some old
+        // heights come again among the later ones, as after a clock that was set back.
+        let mut files = Vec::new();
+        for n in 0..=720_i64 {
+            let time = end - SignedDuration::from_millis(n * 120_000 + (n * 7919) % 1000);
+            let back = if n % 50 == 3 { 40 } else { 0 };
+            let height = (900 - n / 9 - back) as u32;
+            let weights = [
+                (n as i32 % 300, 9_000_000 + n as u64 * 50_000),
+                (400, 72_000_000 - n as u64 * 90_000),
+            ];
+            let snapshot = MempoolSnapshot::new(height, time, weights.into());
+            store.save_snapshot(&snapshot).unwrap();
+            files.push(dir.path().join(format!(
+                "{}/{height}_{}.json",
+                utc_date(time),
+                time.as_second()
+            )));
+        }
+        // In the second in which the short window starts: one before the start, one after it
+        let half_hour = end - windows[0];
+        let ms = SignedDuration::from_millis;
+        for (height, time, weight) in [
+            (900, half_hour - ms(300), 0),
+            (2000, half_hour + ms(200), 0),
+            (2000, half_hour + ms(600_000), 90_000_000),
+        ] {
+            let snapshot = MempoolSnapshot::new(height, time, [(350, weight)].into());
+            store.save_snapshot(&snapshot).unwrap();
+        }
+        let estimator = bitcoin_augur::FeeEstimator::new();
+        let compare = |end: Timestamp| {
+            let start = end - windows[1];
+            let all = store.get_snapshots(start, end).unwrap();
+            let compared = store.get_compared_snapshots(start, end, windows).unwrap();
+            let fees = |snapshots: &[MempoolSnapshot]| {
+                serde_json::to_value(estimator.calculate_estimates(snapshots, None).unwrap())
+                    .unwrap()
+            };
+            assert_eq!(fees(&compared), fees(&all), "at {end}");
+            (compared.len(), all.len())
+        };
+        for minutes in 0..12 {
+            compare(end - SignedDuration::from_secs(minutes * 61));
+        }
+        let (read, all) = compare(end);
+        assert!(read * 3 < all, "{read} of {all}");
+        // Damaged files next to whole ones, the newest of all among them
+        for file in files.iter().step_by(3) {
+            fs::write(file, "{").unwrap();
+        }
+        for minutes in 0..12 {
+            compare(end - SignedDuration::from_secs(minutes * 61));
+        }
+        let none = store.get_compared_snapshots(end + DAY, end + DAY, windows);
+        assert!(none.unwrap().is_empty());
     }
 
     #[test]

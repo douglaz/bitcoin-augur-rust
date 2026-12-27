@@ -2,6 +2,19 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0, a new minor version may need changes from its users.
 
+## Unreleased
+
+### Changed
+
+- A past fee reads only the snapshots that its calculation compares, not all of the 24 hours before it. The fees are the same.
+- A collection interval of less than a second is refused. Stored snapshots have whole seconds in their names, so they replaced each other.
+- A day of stored snapshots that cannot be opened no longer makes past fees fail, or a start without any history. It is skipped with a warning.
+- The block targets in an answer are in the order of their numbers.
+
+### Documentation
+
+- How to keep a node with many RPC threads from holding gigabytes of memory for its answers: [Memory of the node](https://github.com/douglaz/bitcoin-augur-rust/blob/master/docs/configuration.md#memory-of-the-node).
+
 ## 0.2.1
 
 **Update if clients that you do not trust can reach the server directly.** Any of them can block it for everybody.

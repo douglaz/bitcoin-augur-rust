@@ -53,11 +53,11 @@ impl AppConfig {
         let (host, port) = sources.address()?;
         let rpc_url = sources.rpc_url()?;
         let interval_ms = sources.get("collector.interval_ms", 30_000)?;
-        // Quotes need two snapshots within 30 minutes.
+        // Quotes need two snapshots within 30 minutes, and the names of stored ones have whole seconds.
         ensure!(
-            (1..30 * 60 * 1000).contains(&interval_ms),
-            "The collection interval (--interval-secs, collector.interval_ms) must be above 0 and \
-             below 30 minutes"
+            (1000..30 * 60 * 1000).contains(&interval_ms),
+            "The collection interval (--interval-secs, collector.interval_ms) must be at least \
+             1 second and below 30 minutes"
         );
         let cleanup_days = sources.get("persistence.cleanup_days", 30)?;
         ensure!(
@@ -506,6 +506,7 @@ mod tests {
     fn bad_settings_are_refused_by_name() {
         for (yaml, expected) in [
             ("collector: {interval_ms: 0}", "collector.interval_ms"),
+            ("collector: {interval_ms: 999}", "at least 1 second"),
             ("collector: {interval_ms: 1800000}", "below 30 minutes"),
             (
                 "persistence: {cleanup_days: -1}",
