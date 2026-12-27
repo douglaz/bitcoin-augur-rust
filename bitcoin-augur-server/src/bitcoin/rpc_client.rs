@@ -504,9 +504,10 @@ mod tests {
                 let answers = answers.map(|(id, result)| json!({"result": result, "id": id}));
                 ResponseTemplate::new(200).set_body_json(answers.collect::<Value>())
             };
-            match (fetch(response).await, expected) {
-                (Ok(mempool), Some(height)) => assert_eq!(mempool.height, height),
-                (result, _) => assert!(matches!(result, Err(RpcError::ChangingMempool))),
+            let result = fetch(response).await;
+            match expected {
+                Some(height) => assert_eq!(result.unwrap().height, height),
+                None => assert!(matches!(result, Err(RpcError::ChangingMempool))),
             }
         }
     }
