@@ -135,6 +135,12 @@ async fn past_fees_come_from_the_day_before_the_requested_time() -> anyhow::Resu
         assert_eq!(body["network"], "signet");
         assert_eq!(body.get("stale"), None);
     }
+    // The last snapshot is from `end + 2`. `/fees` marks fees that are 90 seconds old.
+    for (time, stale) in [(end + 91, json!(null)), (end + 92, json!(true))] {
+        let path = format!("/historical_fee?timestamp={time}");
+        let (status, body) = server.get(&path).await?;
+        assert_eq!((status, &body["stale"]), (StatusCode::OK, &stale), "{time}");
+    }
     Ok(())
 }
 

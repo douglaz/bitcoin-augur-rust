@@ -38,7 +38,7 @@ pub async fn get_historical_fee(
         _ => return bad_request("Timestamp cannot be in the future"),
     };
 
-    let estimate = collector.get_estimate_for_time(time).await?;
+    let (estimate, stale) = collector.get_estimate_for_time(time).await?;
     if estimate.estimates.is_empty() {
         return Err(ApiError::NotFound(
             "No historical data available for the requested timestamp".to_string(),
@@ -47,6 +47,6 @@ pub async fn get_historical_fee(
     Ok(Json(transform_fee_estimate(
         estimate,
         collector.network(),
-        false,
+        stale,
     )))
 }

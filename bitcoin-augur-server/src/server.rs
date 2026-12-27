@@ -33,9 +33,15 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 /// below 1024, the usual limit of open files, without which nothing could be collected or saved.
 pub const MAX_CONNECTIONS: usize = 400;
 
-/// How long a connection may stay open without a complete request, before the first one or after
-/// another
+/// How long a connection may stay open without a complete request
 const SILENCE_LIMIT: Duration = Duration::from_secs(30);
+
+/// How long a connection may stay open at all. It ends earlier, after one answer. Otherwise clients
+/// that never read their answers could take all connections for ever.
+const CONNECTION_LIMIT: Duration = Duration::from_secs(60);
+
+/// The longest head of a request in bytes, and so the memory that a connection can take for it
+const MAX_HEAD: usize = 16 * 1024;
 
 /// Create the Axum application router
 pub fn create_app(collector: Arc<MempoolCollector>) -> Router {
@@ -112,7 +118,9 @@ pub async fn run_server(
     let open = GracefulShutdown::new();
     let mut http = http1::Builder::new();
     http.timer(TokioTimer::new())
-        .header_read_timeout(SILENCE_LIMIT);
+        .header_read_timeout(SILENCE_LIMIT)
+        .keep_alive(false)
+        .max_buf_size(MAX_HEAD);
     let mut shutdown = pin!(shutdown);
     loop {
         let next = async {
@@ -129,8 +137,10 @@ pub async fn run_server(
         let connection = open.watch(http.serve_connection(TokioIo::new(stream), service));
         tokio::spawn(async move {
             let _permit = permit;
-            if let Err(e) = connection.await {
-                debug!("Connection failed: {e}");
+            match timeout(CONNECTION_LIMIT, connection).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => debug!("Connection failed: {e}"),
+                Err(_) => debug!("Closed a connection that was open for too long"),
             }
         });
     }

@@ -1,6 +1,7 @@
 use super::Mempool;
 use bitcoin_augur::MempoolTransaction;
-use reqwest::{redirect::Policy, Client, StatusCode};
+use jiff::Timestamp;
+use reqwest::{redirect::Policy, Client, StatusCode, Url};
 use serde::Deserialize;
 use serde_json::{json, value::RawValue, Value};
 use std::collections::{HashMap, HashSet};
@@ -17,11 +18,14 @@ const ENTRIES_PER_REQUEST: usize = 1000;
 /// How often a collection lists the mempool at most. It does so again when a listed transaction is gone.
 const MAX_LISTINGS: usize = 5;
 
+/// The longest answer in bytes. The IDs of a million transactions take 67 MB.
+const MAX_ANSWER: usize = if cfg!(test) { 1 << 20 } else { 256 << 20 };
+
 /// Bitcoin Core's error for a transaction that is not in the mempool
 const NOT_IN_MEMPOOL: i32 = -5;
 
 /// Bitcoin RPC configuration
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct BitcoinRpcConfig {
     pub url: String,
     pub auth: RpcAuth,
@@ -29,6 +33,19 @@ pub struct BitcoinRpcConfig {
     pub connect_timeout: Duration,
     /// Limit for a whole collection, until the last byte of the last answer
     pub timeout: Duration,
+}
+
+/// Without the path and the query of the URL. Some providers put an access token there.
+impl fmt::Debug for BitcoinRpcConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let url = Url::parse(&self.url).map(|url| url.origin().ascii_serialization());
+        f.debug_struct("BitcoinRpcConfig")
+            .field("url", &url.unwrap_or_default())
+            .field("auth", &self.auth)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("timeout", &self.timeout)
+            .finish()
+    }
 }
 
 /// How to log in to Bitcoin Core
@@ -59,7 +76,7 @@ impl fmt::Debug for RpcAuth {
 #[derive(Error, Debug)]
 pub enum RpcError {
     #[error("HTTP request failed")]
-    HttpError(#[from] reqwest::Error),
+    HttpError(#[source] reqwest::Error),
 
     #[error("Failed to read the cookie file {path}", path = .path.display())]
     CookieFile {
@@ -77,6 +94,9 @@ pub enum RpcError {
     #[allow(clippy::enum_variant_names)]
     RpcError { code: i32, message: String },
 
+    #[error("The answer is longer than {MAX_ANSWER} bytes")]
+    TooLong,
+
     #[error("Invalid response: not one result for every call")]
     MissingResult,
 
@@ -93,6 +113,13 @@ pub enum RpcError {
     ChangingMempool { gone: usize },
 }
 
+impl From<reqwest::Error> for RpcError {
+    /// The URL may hold an access token.
+    fn from(error: reqwest::Error) -> Self {
+        Self::HttpError(error.without_url())
+    }
+}
+
 impl RpcError {
     /// What went wrong, without anything private.
     pub fn public_reason(&self) -> &'static str {
@@ -104,7 +131,7 @@ impl RpcError {
                 "the Bitcoin node refused the credentials"
             }
             Self::Status(_) | Self::RpcError { .. } => "the Bitcoin node answered with an error",
-            Self::JsonError(_) | Self::MissingResult => {
+            Self::JsonError(_) | Self::MissingResult | Self::TooLong => {
                 "the Bitcoin node gave an answer that can't be read"
             }
             Self::Syncing => "the Bitcoin node is still syncing",
@@ -155,6 +182,8 @@ struct RpcErrorResponse {
 struct BlockchainInfo {
     chain: String,
     blocks: u32,
+    #[serde(default)]
+    headers: u32,
     initialblockdownload: bool,
 }
 
@@ -235,7 +264,7 @@ impl BitcoinRpcClient {
                 json!({"jsonrpc": "1.0", "id": id, "method": method, "params": params})
             })
             .collect();
-        let response = self
+        let mut response = self
             .client
             .post(&self.config.url)
             .basic_auth(username, Some(password))
@@ -246,7 +275,14 @@ impl BitcoinRpcClient {
         if !response.status().is_success() {
             return Err(RpcError::Status(response.status()));
         }
-        let mut answers: Vec<RpcResponse> = serde_json::from_slice(&response.bytes().await?)?;
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if body.len() + chunk.len() > MAX_ANSWER {
+                return Err(RpcError::TooLong);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        let mut answers: Vec<RpcResponse> = serde_json::from_slice(&body)?;
         answers.sort_by_key(|answer| answer.id);
         if !answers.iter().map(|answer| answer.id).eq(0..calls.len()) {
             return Err(RpcError::MissingResult);
@@ -272,10 +308,13 @@ impl BitcoinRpcClient {
                 ("getmempoolinfo", json!([])),
                 ("getrawmempool", json!([])),
             ];
+            let time = Timestamp::now();
             let answers = self.call(calls.into_iter(), &login, start).await?;
             // The mempool is nearly empty in both states, so the fees would look right and be too low.
             let info: BlockchainInfo = answers[0].read()?;
-            if info.initialblockdownload {
+            // A node that was off for some hours says `false` there while it catches up with the headers.
+            // One block behind them is normal for a moment.
+            if info.initialblockdownload || info.headers > info.blocks.saturating_add(1) {
                 return Err(RpcError::Syncing);
             }
             let mempool: MempoolInfo = answers[1].read()?;
@@ -321,6 +360,7 @@ impl BitcoinRpcClient {
                 return Ok(Mempool {
                     chain: info.chain,
                     height: info.blocks,
+                    time,
                     transactions: known.values().copied().collect(),
                 });
             }
@@ -396,18 +436,15 @@ mod tests {
             "b": {"vsize": 150, "fees": {"base": 0.00000116}},
             "free": {"weight": 400, "fees": {"base": 0.0}},
         });
-        let expected = |transactions: &[(u64, u64)]| Mempool {
-            chain: "main".to_string(),
-            height: 850_000,
-            transactions: transactions
-                .iter()
-                .map(|&(weight, fee)| MempoolTransaction::new(weight, fee))
-                .collect(),
-        };
         let mut read = fetch(answer(mempool)).await.unwrap();
+        assert_eq!((read.chain.as_str(), read.height), ("main", 850_000));
         read.transactions.sort_by_key(|t| t.weight);
-        assert_eq!(read, expected(&[(400, 0), (600, 116), (1000, 1000)]));
-        assert_eq!(fetch(answer(json!({}))).await.unwrap(), expected(&[]));
+        let expected = [(400, 0), (600, 116), (1000, 1000)];
+        let expected = expected.map(|(weight, fee)| MempoolTransaction::new(weight, fee));
+        assert_eq!(read.transactions, expected);
+        let empty = fetch(answer(json!({}))).await.unwrap();
+        assert_eq!((empty.chain.as_str(), empty.height), ("main", 850_000));
+        assert_eq!(empty.transactions, []);
     }
 
     #[tokio::test]
@@ -531,6 +568,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_node_behind_its_headers_is_syncing() {
+        for (headers, behind) in [(850_001, false), (850_002, true)] {
+            let chain = json!({"chain": "main", "blocks": 850_000, "headers": headers, "initialblockdownload": false});
+            let result = fetch(move |r: &Request| node::answer(r, &chain, true, &json!({}))).await;
+            assert_eq!(result.is_err(), behind);
+            assert_eq!(matches!(result, Err(RpcError::Syncing)), behind);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_without_end_is_refused() {
+        for (size, refused) in [(MAX_ANSWER, false), (MAX_ANSWER + 1, true)] {
+            let long = ResponseTemplate::new(200).set_body_string(" ".repeat(size));
+            let error = fetch(long).await.unwrap_err();
+            assert_eq!(matches!(error, RpcError::TooLong), refused, "{error}");
+            assert_eq!(matches!(error, RpcError::JsonError(_)), !refused, "{error}");
+        }
+    }
+
+    #[tokio::test]
     async fn the_time_limit_is_for_all_requests_together() {
         let entries: Value = (0..5000)
             .map(|id| {
@@ -555,10 +612,12 @@ mod tests {
     #[tokio::test]
     async fn a_node_that_cannot_be_reached_is_a_failure() {
         let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr());
-        let gone = client(format!("http://{}", port.unwrap()), password());
-        let result = gone.get_mempool().await;
-        let reason = result.unwrap_err().public_reason();
-        assert_eq!(reason, "the Bitcoin node can't be reached");
+        // Some providers put an access token into the path or the query.
+        let url = format!("http://{}/hunter2?key=hunter2", port.unwrap());
+        let error = client(url, password()).get_mempool().await.unwrap_err();
+        assert_eq!(error.public_reason(), "the Bitcoin node can't be reached");
+        let logged = format!("{:#}", anyhow::Error::from(error));
+        assert!(!logged.contains("hunter2"), "{logged}");
     }
 
     #[tokio::test]
