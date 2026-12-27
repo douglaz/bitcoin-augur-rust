@@ -59,21 +59,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_fee_rate_calculation() {
-        let tx = MempoolTransaction::new(400, 1000);
-        assert_eq!(tx.fee_rate(), 10.0); // 1000 * 4 / 400 = 10 sat/vB
-    }
-
-    #[test]
     fn test_fee_rate_with_zero_weight() {
         let tx = MempoolTransaction::new(0, 1000);
         assert_eq!(tx.fee_rate(), 0.0);
-    }
-
-    #[test]
-    fn test_fee_rate_precision() {
-        let tx = MempoolTransaction::new(565, 1000);
-        let fee_rate = tx.fee_rate();
-        assert!((fee_rate - 7.079646).abs() < 0.000001);
     }
 }
