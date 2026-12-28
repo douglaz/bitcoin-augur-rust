@@ -20,7 +20,7 @@ anyhow = "1.0"
 
 # Numerical and statistical
 ndarray = "0.16"
-statrs = { version = "0.18", default-features = false }
+statrs = { version = "0.19", default-features = false }
 
 # Async runtime
 tokio = { version = "1.47", features = ["full"] }
