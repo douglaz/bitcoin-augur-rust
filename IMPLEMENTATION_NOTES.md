@@ -15,7 +15,7 @@ This version gives no quote, or an error, where Block's answer cannot be right:
 - **No quote where no block is expected**, such as 1 block at 95% confidence. Block answers with the minimum there, and
   that answer also lowers the ones for longer targets.
 - **No quote when no fee rate is high enough at the inflow of the last 30 minutes.** Block counts that as a bucket above the
-  highest one, averages it with the 24-hour result, and quotes. When a shorter target of the same estimate has a quote at that
+  highest one, averages it with the 24-hour result, and can still quote. When a shorter target of the same estimate has a quote at that
   confidence, the longer one gets it too.
 - **Custom targets may come in any order.** Block's version only gives consistent answers when they are ascending.
 

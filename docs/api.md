@@ -33,7 +33,7 @@ The latest fees for 3, 6, 9, 12, 18, 24, 36, 48, 72, 96 and 144 blocks, each at 
 No fee is below what the node accepts at the time of the collection (`mempoolminfee`). That rises when its mempool is full. Fees from
 stored snapshots, after a start and in `/historical_fee`, don't know it.
 
-Before there are any fees the answer is a `503` error, here and for a single target.
+Until the first collection the answer is a `503` error, here and for a single target, unless `persistence.init_from_store` is on and there are stored snapshots.
 
 ## `GET /fees/target/{blocks}`
 

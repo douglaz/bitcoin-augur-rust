@@ -6,9 +6,9 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0, a new min
 
 ### Fixed
 
-- No current fee is below what the node accepts (`mempoolminfee`). When the mempool of the node is full, that is above its usual minimum, and the quotes could be lower.
+- Fees from a collection are not below what the node accepted at that time (`mempoolminfee`). When the mempool of the node is full, that is above its usual minimum, and the quotes could be lower.
 - In `/fees`, a longer wait has a fee when a shorter one has a fee at the same confidence. In rare histories it had none.
-- `/fees/target/{blocks}` answers with a `503` error while there are no fees yet, as `/fees` does. It sent an empty answer, or stored fees although `persistence.init_from_store` was off.
+- `/fees/target/{blocks}` answers with a `503` error, as `/fees` does, until there has been a collection or stored snapshots were loaded for fees (`persistence.init_from_store`). It sent an empty answer, or stored fees although that setting was off.
 - On the main network a collection fails when the newest block of the node is more than 3 hours old. A node that has lost its connections counted as healthy, and its fees became too low. This needs Bitcoin Core 23 or later.
 - `/fees/target/4.5` gives the fees for 4 blocks. They could be lower than those for 5 blocks.
 

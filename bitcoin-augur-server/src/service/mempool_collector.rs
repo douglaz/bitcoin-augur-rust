@@ -200,8 +200,9 @@ impl MempoolCollector {
             // In the order of `record`, so that neither waits for the other.
             let mut history = this.history.blocking_write();
             let mut status = this.status.blocking_write();
-            *history = snapshots;
-            if fees.is_some() {
+            // A collection has newer ones.
+            if status.last_success.is_none() {
+                *history = snapshots;
                 status.fees = fees;
             }
             Ok(())
