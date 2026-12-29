@@ -59,7 +59,7 @@ answer is a `503` error; try again.
 - when none has succeeded for three collection intervals, or for 90 seconds if that is longer. A collection also fails while the
   node is still syncing, is more than one block behind the newest block header it knows, or is loading its saved mempool, because its fees could be wrong, and when the node is on another network
   than the stored snapshots. On the main network it also fails when the newest block is more than 3 hours old, because the node has probably lost
-  its connections. This needs Bitcoin Core 23 or later and a right clock.
+  its connections. The clock of the server must be right for this. Nodes before Bitcoin Core 23 don't send the time of the block, so they are not checked.
 
 The server can't see that a mempool is thinner than those of other nodes. After hours without a connection, or a start without its
 saved mempool, a node only knows what has arrived since. Its fees are then too low until the mempool has filled up again.
