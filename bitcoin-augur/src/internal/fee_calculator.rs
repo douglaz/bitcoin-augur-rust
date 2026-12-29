@@ -39,7 +39,8 @@ impl FeeCalculator {
     /// there was too little history to measure it.
     ///
     /// A fee rate is `None` when the short-term inflow is unknown, when no block is expected in
-    /// time, or when even the highest bucket would not be mined at the short-term inflow.
+    /// time, or when even the highest bucket would not be mined at the short-term inflow and no
+    /// shorter target has a fee rate.
     pub fn get_fee_estimates(
         &self,
         mempool: &Array1<f64>,
@@ -63,18 +64,17 @@ impl FeeCalculator {
             }
             let target = self.block_targets[i];
             let short = lowest_mined(&mempool, short_inflows, blocks, target);
-            if short == NOTHING_MINED {
-                // Block's version still averages this with the long-term bucket and quotes.
-                continue;
-            }
-            let long = long_inflows.map_or(NOTHING_MINED, |inflows| {
-                lowest_mined(&mempool, inflows, blocks, target)
-            });
+            // Block's version still averages "nothing" with the long-term bucket and quotes.
+            if short != NOTHING_MINED {
+                let long = long_inflows.map_or(NOTHING_MINED, |inflows| {
+                    lowest_mined(&mempool, inflows, blocks, target)
+                });
 
-            // The long-term inflow counts more for longer targets, and alone at 144 blocks.
-            let weight = 1.0 - (1.0 - target / 144.0).powi(2);
-            let bucket = f64::from(short) * (1.0 - weight) + f64::from(long) * weight;
-            lowest[j] = lowest[j].min((bucket / 100.0).exp());
+                // The long-term inflow counts more for longer targets, and alone at 144 blocks.
+                let weight = 1.0 - (1.0 - target / 144.0).powi(2);
+                let bucket = f64::from(short) * (1.0 - weight) + f64::from(long) * weight;
+                lowest[j] = lowest[j].min((bucket / 100.0).exp());
+            }
             if lowest[j] <= MAX_FEE_RATE {
                 fee_rates[[i, j]] = Some(lowest[j]);
             }

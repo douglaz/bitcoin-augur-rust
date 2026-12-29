@@ -107,13 +107,11 @@ async fn health_and_fees_tell_when_collections_fail() -> anyhow::Result<()> {
         let (status, body) = server.get("/health").await?;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(body["message"], "No mempool collection has succeeded yet");
-        assert_eq!(
-            server.get("/fees").await?.0,
-            StatusCode::SERVICE_UNAVAILABLE
-        );
-        let (_, unknown) = server.get("/fees/target/6").await?;
-        assert_eq!(unknown["stale"], true);
-        assert_eq!(unknown.get("network"), None);
+        for path in ["/fees", "/fees/target/6"] {
+            let (status, body) = server.get(path).await?;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(body["message"], "No fee estimates available yet");
+        }
 
         for (bad, reason) in [
             (silent.clone(), "in time"),
@@ -274,6 +272,8 @@ async fn requests_and_collections_do_not_need_the_disk() -> anyhow::Result<()> {
     assert_eq!(server.get("/health").await?.0, StatusCode::OK);
     let (_, collected) = server.get("/fees").await?;
     assert_eq!(collected["estimates"].as_object().unwrap().len(), 11);
+    let lowest = &collected["estimates"]["144"]["probabilities"]["0.05"];
+    assert_eq!(lowest["fee_rate"], 2.345, "what the node accepts");
     std::fs::remove_file(server.data.path())?;
     Ok(())
 }

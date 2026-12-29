@@ -15,6 +15,8 @@ pub struct Mempool {
     pub height: u32,
     /// When the node was asked for the list of transactions
     pub time: Timestamp,
+    /// The lowest fee rate in sat/vB that the node accepts now. It rises when the mempool is full.
+    pub min_fee_rate: f64,
     pub transactions: Vec<MempoolTransaction>,
 }
 
@@ -34,6 +36,7 @@ impl BitcoinClient {
                 chain: "test mode".to_string(),
                 height: 850_000,
                 time: Timestamp::now(),
+                min_fee_rate: 0.0,
                 // 4, 8 and 12 sat/vB
                 transactions: [2000, 4000, 6000]
                     .map(|fee| MempoolTransaction::new(2000, fee))

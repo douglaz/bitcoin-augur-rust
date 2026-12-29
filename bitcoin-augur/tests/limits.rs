@@ -160,6 +160,25 @@ fn weights_beyond_any_mempool_do_not_overflow() {
     assert_eq!(snapshot.total_weight(), u64::MAX);
 }
 
+#[test]
+fn a_longer_wait_has_a_fee_when_a_shorter_one_has() {
+    // 1.7 blocks of the highest fee rate in 10 minutes. At 5% confidence, 6 blocks in the time of 3
+    // hold that, but 10 blocks in the time of 6 do not.
+    let full = [(1000, 6_800_000)].into();
+    let snapshots = [
+        MempoolSnapshot::empty(900_000, start()),
+        MempoolSnapshot::new(900_000, start() + Duration::from_secs(600), full),
+        MempoolSnapshot::empty(900_002, start() + Duration::from_secs(605)),
+    ];
+    let estimator = FeeEstimator::new();
+    let fees = estimator.calculate_estimates(&snapshots, None).unwrap();
+    for &target in FeeEstimator::DEFAULT_BLOCK_TARGETS {
+        assert_eq!(fees.get_fee_rate(target as u32, 0.05), Some(1.0));
+    }
+    let alone = estimator.calculate_estimates(&snapshots, Some(6.0));
+    assert_eq!(alone.unwrap().get_fee_rate(6, 0.05), None);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(100))]
 
@@ -194,7 +213,9 @@ proptest! {
             prop_assert!(quotes.is_sorted());
         }
         for &probability in FeeEstimator::DEFAULT_PROBABILITIES {
-            let quotes = fees.estimates.values().filter_map(|t| t.get_fee_rate(probability));
+            let quotes = FeeEstimator::DEFAULT_BLOCK_TARGETS
+                .iter()
+                .map(|&t| fees.get_fee_rate(t as u32, probability).unwrap_or(f64::INFINITY));
             prop_assert!(quotes.is_sorted_by(|shorter, longer| shorter >= longer));
         }
     }

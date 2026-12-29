@@ -15,7 +15,8 @@ This version gives no quote, or an error, where Block's answer cannot be right:
 - **No quote where no block is expected**, such as 1 block at 95% confidence. Block answers with the minimum there, and
   that answer also lowers the ones for longer targets.
 - **No quote when no fee rate is high enough at the inflow of the last 30 minutes.** Block counts that as a bucket above the
-  highest one, averages it with the 24-hour result, and quotes.
+  highest one, averages it with the 24-hour result, and can still quote. When a shorter target of the same estimate has a quote at that
+  confidence, the longer one gets it too.
 - **Custom targets may come in any order.** Block's version only gives consistent answers when they are ascending.
 
 One difference is a matter of rounding:
@@ -34,6 +35,10 @@ Behaviour that is the same and worth knowing:
 - An empty mempool with enough history is quoted at the fee floor.
 - The fee floor is 1 sat/vB unless set (`FeeEstimator::with_min_fee_rate`, `--min-fee-rate`). Transactions below it are
   ignored. Bitcoin Core 29.1 and later relay from 0.1 sat/vB.
+- A target with a fraction counts the blocks to expect for all of it, but the inflow for its whole number only. Its quote can
+  therefore be too low. The server cuts the fraction off.
+- Every transaction counts at its own fee rate. Miners take a cheap parent together with a child that pays for it, so with many of those the
+  quotes can be too low, or sometimes too high. A transaction without a fee is not counted at all.
 - A custom target is estimated alone, so `/fees/target/6` can be higher than the 6-block fee in `/fees`, which is never
   above the one for 3 blocks.
 

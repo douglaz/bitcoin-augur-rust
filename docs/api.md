@@ -30,12 +30,15 @@ The latest fees for 3, 6, 9, 12, 18, 24, 36, 48, 72, 96 and 144 blocks, each at 
   same block height twice, normally after the second collection.
 - `"stale": true` means that the fees are too old to trust, for the reason that `/health` gives. Otherwise the field is missing.
 
-Before there are any fees the answer is a `503` error.
+No fee is below what the node accepts at the time of the collection (`mempoolminfee`). That rises when its mempool is full. Fees from
+stored snapshots, after a start and in `/historical_fee`, don't know it.
+
+Until the first collection the answer is a `503` error, here and for a single target, unless `persistence.init_from_store` is on and there are stored snapshots.
 
 ## `GET /fees/target/{blocks}`
 
-The fees for one target from 3 to 144 blocks, in the same format. Fractions such as `4.5` are allowed; the answer names the
-target without its fraction. Other numbers get a `400` error.
+The fees for one target from 3 to 144 blocks, in the same format. A fraction such as `4.5` gets the fees for
+the whole number below it. Other numbers get a `400` error.
 
 A target asked for alone can cost more than the same one in `/fees`. There, a longer target never costs more than a shorter one.
 
@@ -55,7 +58,8 @@ answer is a `503` error; try again.
 - before the first successful collection;
 - when none has succeeded for three collection intervals, or for 90 seconds if that is longer. A collection also fails while the
   node is still syncing, is more than one block behind the newest block header it knows, or is loading its saved mempool, because its fees could be wrong, and when the node is on another network
-  than the stored snapshots.
+  than the stored snapshots. On the main network it also fails when the newest block is more than 3 hours old, because the node has probably lost
+  its connections. The clock of the server must be right for this. Nodes before Bitcoin Core 23 don't send the time of the block, so they are not checked.
 
 The server can't see that a mempool is thinner than those of other nodes. After hours without a connection, or a start without its
 saved mempool, a node only knows what has arrived since. Its fees are then too low until the mempool has filled up again.
