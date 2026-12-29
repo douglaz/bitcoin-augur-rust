@@ -201,7 +201,9 @@ impl MempoolCollector {
             let mut history = this.history.blocking_write();
             let mut status = this.status.blocking_write();
             *history = snapshots;
-            status.fees = fees;
+            if fees.is_some() {
+                status.fees = fees;
+            }
             Ok(())
         })
         .await?

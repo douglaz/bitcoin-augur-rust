@@ -36,7 +36,7 @@ pub async fn get_fee_for_target(
         )));
     }
 
-    // The calculation takes the blocks of a fraction but not its inflow, so its fee is too low.
+    // The calculation takes the blocks of a fraction but not its inflow, so its fee can be too low.
     let blocks = num_blocks.trunc();
     let (estimate, stale) = collector.get_estimate_for_blocks(blocks).await?;
     Ok(Json(transform_fee_estimate(

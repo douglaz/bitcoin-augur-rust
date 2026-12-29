@@ -107,7 +107,7 @@ pub enum RpcError {
     #[error("The node is still syncing the block chain")]
     Syncing,
 
-    #[error("The newest block of the node is more than 3 hours old")]
+    #[error("The newest block of the node is more than 3 hours old, or the clock is wrong")]
     OldTip,
 
     #[error("The node is still loading its saved mempool")]
@@ -142,7 +142,7 @@ impl RpcError {
                 "the Bitcoin node gave an answer that can't be read"
             }
             Self::Syncing => "the Bitcoin node is still syncing",
-            Self::OldTip => "the Bitcoin node has had no new block for 3 hours",
+            Self::OldTip => "the newest block of the Bitcoin node is more than 3 hours old, or the clock of the server is wrong",
             Self::LoadingMempool => "the Bitcoin node is still loading its mempool",
             Self::UnreadableEntries { .. } => "the mempool has entries that can't be read",
             Self::ChangingMempool => "the mempool changed during every attempt to read it",
@@ -193,7 +193,7 @@ struct BlockchainInfo {
     #[serde(default)]
     headers: u32,
     initialblockdownload: bool,
-    /// The time in the newest block. Nodes before version 23 don't send it.
+    /// The time in the newest block, from Bitcoin Core 23 on
     time: Option<i64>,
 }
 
@@ -330,12 +330,6 @@ impl BitcoinRpcClient {
             if info.initialblockdownload || info.headers > info.blocks.saturating_add(1) {
                 return Err(RpcError::Syncing);
             }
-            // Without connections it still answers, and its mempool looks as if nothing arrived.
-            // Test networks can go without a block for longer.
-            let oldest = (time - MAX_TIP_AGE).as_second();
-            if info.chain == "main" && info.time.is_some_and(|time| time < oldest) {
-                return Err(RpcError::OldTip);
-            }
             let mempool: MempoolInfo = answers[1].read()?;
             if !mempool.loaded {
                 return Err(RpcError::LoadingMempool);
@@ -345,6 +339,12 @@ impl BitcoinRpcClient {
             if answers[3].read::<BlockchainInfo>()?.blocks != info.blocks {
                 debug!("A block came during the listing");
                 continue;
+            }
+            // Without connections it still answers, and its mempool looks as if nothing arrived.
+            // Test networks can go without a block for longer.
+            let oldest = (time - MAX_TIP_AGE).as_second();
+            if info.chain == "main" && info.time.is_some_and(|time| time < oldest) {
+                return Err(RpcError::OldTip);
             }
             drop(answers);
 
@@ -463,7 +463,7 @@ mod tests {
         });
         let mut read = fetch(answer(mempool)).await.unwrap();
         assert_eq!((read.chain.as_str(), read.height), ("main", 850_000));
-        assert!((read.min_fee_rate - 0.123).abs() < 1e-9);
+        assert!((read.min_fee_rate - 2.345).abs() < 1e-9);
         read.transactions.sort_by_key(|t| t.weight);
         let expected = [(400, 0), (600, 116), (1000, 1000)];
         let expected = expected.map(|(weight, fee)| MempoolTransaction::new(weight, fee));

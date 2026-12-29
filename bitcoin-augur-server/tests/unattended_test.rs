@@ -272,6 +272,8 @@ async fn requests_and_collections_do_not_need_the_disk() -> anyhow::Result<()> {
     assert_eq!(server.get("/health").await?.0, StatusCode::OK);
     let (_, collected) = server.get("/fees").await?;
     assert_eq!(collected["estimates"].as_object().unwrap().len(), 11);
+    let lowest = &collected["estimates"]["144"]["probabilities"]["0.05"];
+    assert_eq!(lowest["fee_rate"], 2.345, "what the node accepts");
     std::fs::remove_file(server.data.path())?;
     Ok(())
 }
