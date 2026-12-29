@@ -35,6 +35,9 @@ pub enum CollectorError {
     )]
     OtherNetwork { node: String, folder: String },
 
+    #[error("No fee estimates available yet")]
+    NoFees,
+
     #[error("Too many calculations at once")]
     Busy,
 
@@ -42,12 +45,19 @@ pub enum CollectorError {
     Task(#[from] JoinError),
 }
 
+/// The newest fees
+struct Fees {
+    estimate: FeeEstimate,
+    /// For the fees of a single target
+    prepared: PreparedHistory,
+    /// What the node accepts at least, in sat/vB
+    min_fee_rate: f64,
+}
+
 /// What the latest collections led to
 #[derive(Default)]
 struct Status {
-    estimate: Option<FeeEstimate>,
-    /// For the fees of a single target
-    prepared: PreparedHistory,
+    fees: Option<Fees>,
     last_success: Option<Instant>,
     /// Why the last collection failed, without anything private
     failure: Option<&'static str>,
@@ -126,18 +136,19 @@ impl MempoolCollector {
                     folder: folder.to_string(),
                 });
             }
-            this.record(MempoolSnapshot::from_transactions(
+            let snapshot = MempoolSnapshot::from_transactions(
                 mempool.transactions,
                 mempool.height,
                 // The clock may have been set back meanwhile.
                 mempool.time.min(Timestamp::now()),
-            ))
+            );
+            this.record(snapshot, mempool.min_fee_rate)
         })
         .await?
     }
 
     /// Adds a new snapshot to the history and calculates the fee estimates from it.
-    fn record(&self, snapshot: MempoolSnapshot) -> Result<(), CollectorError> {
+    fn record(&self, snapshot: MempoolSnapshot, min_fee_rate: f64) -> Result<(), CollectorError> {
         // Fees come from memory, so they are right even when the disk is full.
         if let Err(e) = self.snapshot_store.save_snapshot(&snapshot) {
             error!("Failed to save a snapshot. It will be missing after a restart: {e}");
@@ -157,8 +168,11 @@ impl MempoolCollector {
             snapshots = history.len()
         );
         *self.status.blocking_write() = Status {
-            estimate: Some(estimate),
-            prepared,
+            fees: Some(Fees {
+                estimate,
+                prepared,
+                min_fee_rate,
+            }),
             last_success: Some(Instant::now()),
             failure: None,
         };
@@ -173,18 +187,21 @@ impl MempoolCollector {
             let now = Timestamp::now();
             let snapshots = this.snapshot_store.get_snapshots(now - HISTORY, now)?;
             info!("Loaded {count} snapshots", count = snapshots.len());
-            let prepared = this.fee_estimator.prepare(&snapshots);
-            let estimate = (estimate && !snapshots.is_empty())
-                .then(|| this.fee_estimator.estimate_prepared(&prepared, None))
-                .transpose()?;
+            let fees = if estimate && !snapshots.is_empty() {
+                let prepared = this.fee_estimator.prepare(&snapshots);
+                Some(Fees {
+                    estimate: this.fee_estimator.estimate_prepared(&prepared, None)?,
+                    prepared,
+                    min_fee_rate: 0.0,
+                })
+            } else {
+                None
+            };
             // In the order of `record`, so that neither waits for the other.
             let mut history = this.history.blocking_write();
             let mut status = this.status.blocking_write();
             *history = snapshots;
-            status.prepared = prepared;
-            if estimate.is_some() {
-                status.estimate = estimate;
-            }
+            status.fees = fees;
             Ok(())
         })
         .await?
@@ -226,7 +243,8 @@ impl MempoolCollector {
     pub async fn get_latest_estimate(&self) -> Option<(FeeEstimate, bool)> {
         let status = self.status.read().await;
         let stale = self.problem_in(&status).is_some();
-        status.estimate.clone().map(|estimate| (estimate, stale))
+        let fees = status.fees.as_ref()?;
+        Some((at_least(fees.min_fee_rate, fees.estimate.clone()), stale))
     }
 
     /// Calculates fee estimates for a specific block target, and whether they are too old to trust
@@ -235,9 +253,11 @@ impl MempoolCollector {
         num_blocks: f64,
     ) -> Result<(FeeEstimate, bool), CollectorError> {
         let status = self.status.read().await;
+        let fees = status.fees.as_ref().ok_or(CollectorError::NoFees)?;
         let estimate = self
             .fee_estimator
-            .estimate_prepared(&status.prepared, Some(num_blocks))?;
+            .estimate_prepared(&fees.prepared, Some(num_blocks))?;
+        let estimate = at_least(fees.min_fee_rate, estimate);
         Ok((estimate, self.problem_in(&status).is_some()))
     }
 
@@ -280,6 +300,16 @@ impl MempoolCollector {
     }
 }
 
+/// Raises the fee rates that the node would not accept.
+fn at_least(min_fee_rate: f64, mut estimate: FeeEstimate) -> FeeEstimate {
+    for target in estimate.estimates.values_mut() {
+        for fee_rate in target.probabilities.values_mut() {
+            *fee_rate = fee_rate.max(min_fee_rate);
+        }
+    }
+    estimate
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,10 +349,29 @@ mod tests {
         // The last step is a clock that is set back.
         for (hours, expected) in [(-26, 1), (-20, 2), (-1, 2), (1, 3), (0, 3)] {
             let time = now + SignedDuration::from_hours(hours);
-            collector.record(MempoolSnapshot::empty(1, time)).unwrap();
+            let snapshot = MempoolSnapshot::empty(1, time);
+            collector.record(snapshot, 0.0).unwrap();
             let history = collector.history.blocking_read();
             assert_eq!(history.len(), expected, "{hours}");
             assert_eq!(history.last().unwrap().timestamp, time);
+        }
+    }
+
+    #[tokio::test]
+    async fn no_fee_is_below_what_the_node_accepts() {
+        let (collector, _dir) = collector();
+        let now = Timestamp::now();
+        for (seconds, min_fee_rate, expected) in
+            [(60, 5.0, None), (30, 5.0, Some(5.0)), (0, 0.1, Some(1.0))]
+        {
+            let snapshot = MempoolSnapshot::empty(1, now - SignedDuration::from_secs(seconds));
+            let this = collector.clone();
+            let record = spawn_blocking(move || this.record(snapshot, min_fee_rate));
+            record.await.unwrap().unwrap();
+            let (all, _) = collector.get_latest_estimate().await.unwrap();
+            let (single, _) = collector.get_estimate_for_blocks(6.0).await.unwrap();
+            assert_eq!(all.get_fee_rate(6, 0.95), expected);
+            assert_eq!(single.get_fee_rate(6, 0.95), expected);
         }
     }
 
@@ -337,6 +386,8 @@ mod tests {
             collector.load_history(asked).await.unwrap();
             let estimate = collector.get_latest_estimate().await;
             assert_eq!(estimate.is_some(), stored && asked, "{stored} {asked}");
+            let single = collector.get_estimate_for_blocks(6.0).await;
+            assert_eq!(single.is_ok(), stored && asked, "{stored} {asked}");
         }
     }
 

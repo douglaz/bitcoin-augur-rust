@@ -68,6 +68,7 @@ impl From<CollectorError> for ApiError {
             CollectorError::EstimationError(AugurError::InvalidParameter(msg)) => {
                 ApiError::BadRequest(msg)
             }
+            CollectorError::NoFees => ApiError::ServiceUnavailable(err.to_string()),
             CollectorError::Busy => {
                 ApiError::ServiceUnavailable("Too many calculations at once, try again".to_string())
             }

@@ -91,6 +91,8 @@ async fn fees_for_a_target_are_the_recorded_answers() -> anyhow::Result<()> {
         assert_eq!(status, StatusCode::OK);
         assert!(body["estimates"][accepted].is_object(), "{body}");
     }
+    let whole = server.get("/fees/target/4").await?;
+    assert_eq!(server.get("/fees/target/4.9").await?, whole);
     let (status, _) = server.get("/fees/target/six").await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     for refused in ["144.5", "145", "400", "2.9", "0", "-1", "NaN", "inf"] {

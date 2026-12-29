@@ -7,15 +7,14 @@ use std::sync::Arc;
 
 use super::error::ApiError;
 use super::models::{transform_fee_estimate, FeeEstimateResponse};
-use crate::service::MempoolCollector;
+use crate::service::{CollectorError, MempoolCollector};
 
 /// GET /fees - Returns current fee estimates for all block targets
 pub async fn get_fees(
     State(collector): State<Arc<MempoolCollector>>,
 ) -> Result<Json<FeeEstimateResponse>, ApiError> {
-    let (estimate, stale) = collector.get_latest_estimate().await.ok_or_else(|| {
-        ApiError::ServiceUnavailable("No fee estimates available yet".to_string())
-    })?;
+    let latest = collector.get_latest_estimate().await;
+    let (estimate, stale) = latest.ok_or(CollectorError::NoFees)?;
     Ok(Json(transform_fee_estimate(
         estimate,
         collector.network(),
@@ -37,7 +36,9 @@ pub async fn get_fee_for_target(
         )));
     }
 
-    let (estimate, stale) = collector.get_estimate_for_blocks(num_blocks).await?;
+    // The calculation takes the blocks of a fraction but not its inflow, so its fee is too low.
+    let blocks = num_blocks.trunc();
+    let (estimate, stale) = collector.get_estimate_for_blocks(blocks).await?;
     Ok(Json(transform_fee_estimate(
         estimate,
         collector.network(),

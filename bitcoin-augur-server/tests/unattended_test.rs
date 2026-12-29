@@ -107,13 +107,11 @@ async fn health_and_fees_tell_when_collections_fail() -> anyhow::Result<()> {
         let (status, body) = server.get("/health").await?;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(body["message"], "No mempool collection has succeeded yet");
-        assert_eq!(
-            server.get("/fees").await?.0,
-            StatusCode::SERVICE_UNAVAILABLE
-        );
-        let (_, unknown) = server.get("/fees/target/6").await?;
-        assert_eq!(unknown["stale"], true);
-        assert_eq!(unknown.get("network"), None);
+        for path in ["/fees", "/fees/target/6"] {
+            let (status, body) = server.get(path).await?;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(body["message"], "No fee estimates available yet");
+        }
 
         for (bad, reason) in [
             (silent.clone(), "in time"),

@@ -19,6 +19,9 @@ const ENTRIES_PER_REQUEST: usize = 1000;
 /// or a listed transaction is gone.
 const MAX_LISTINGS: usize = 5;
 
+/// On the main network a block takes this long about once in a thousand years.
+const MAX_TIP_AGE: Duration = Duration::from_secs(3 * 60 * 60);
+
 /// The longest answer in bytes. The IDs of a million transactions take 67 MB.
 const MAX_ANSWER: usize = if cfg!(test) { 1 << 20 } else { 256 << 20 };
 
@@ -104,6 +107,9 @@ pub enum RpcError {
     #[error("The node is still syncing the block chain")]
     Syncing,
 
+    #[error("The newest block of the node is more than 3 hours old")]
+    OldTip,
+
     #[error("The node is still loading its saved mempool")]
     LoadingMempool,
 
@@ -136,6 +142,7 @@ impl RpcError {
                 "the Bitcoin node gave an answer that can't be read"
             }
             Self::Syncing => "the Bitcoin node is still syncing",
+            Self::OldTip => "the Bitcoin node has had no new block for 3 hours",
             Self::LoadingMempool => "the Bitcoin node is still loading its mempool",
             Self::UnreadableEntries { .. } => "the mempool has entries that can't be read",
             Self::ChangingMempool => "the mempool changed during every attempt to read it",
@@ -186,11 +193,16 @@ struct BlockchainInfo {
     #[serde(default)]
     headers: u32,
     initialblockdownload: bool,
+    /// The time in the newest block. Nodes before version 23 don't send it.
+    time: Option<i64>,
 }
 
 #[derive(Deserialize)]
 struct MempoolInfo {
     loaded: bool,
+    /// In BTC/kvB, never below `minrelaytxfee`
+    #[serde(default)]
+    mempoolminfee: f64,
 }
 
 #[derive(Deserialize)]
@@ -318,6 +330,12 @@ impl BitcoinRpcClient {
             if info.initialblockdownload || info.headers > info.blocks.saturating_add(1) {
                 return Err(RpcError::Syncing);
             }
+            // Without connections it still answers, and its mempool looks as if nothing arrived.
+            // Test networks can go without a block for longer.
+            let oldest = (time - MAX_TIP_AGE).as_second();
+            if info.chain == "main" && info.time.is_some_and(|time| time < oldest) {
+                return Err(RpcError::OldTip);
+            }
             let mempool: MempoolInfo = answers[1].read()?;
             if !mempool.loaded {
                 return Err(RpcError::LoadingMempool);
@@ -367,6 +385,7 @@ impl BitcoinRpcClient {
                     chain: info.chain,
                     height: info.blocks,
                     time,
+                    min_fee_rate: mempool.mempoolminfee * 100_000.0,
                     transactions: known.values().copied().collect(),
                 });
             }
@@ -444,6 +463,7 @@ mod tests {
         });
         let mut read = fetch(answer(mempool)).await.unwrap();
         assert_eq!((read.chain.as_str(), read.height), ("main", 850_000));
+        assert!((read.min_fee_rate - 0.123).abs() < 1e-9);
         read.transactions.sort_by_key(|t| t.weight);
         let expected = [(400, 0), (600, 116), (1000, 1000)];
         let expected = expected.map(|(weight, fee)| MempoolTransaction::new(weight, fee));
@@ -608,6 +628,21 @@ mod tests {
             let result = fetch(move |r: &Request| node::answer(r, &chain, true, &json!({}))).await;
             assert_eq!(result.is_err(), behind);
             assert_eq!(matches!(result, Err(RpcError::Syncing)), behind);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_main_node_without_a_new_block_for_hours_is_cut_off() {
+        let now = Timestamp::now().as_second();
+        for (network, age, cut_off) in [
+            ("main", 3 * 3600 - 60, false),
+            ("main", 3 * 3600 + 60, true),
+            ("signet", 3 * 3600 + 60, false),
+        ] {
+            let chain = json!({"chain": network, "blocks": 850_000, "time": now - age, "initialblockdownload": false});
+            let result = fetch(move |r: &Request| node::answer(r, &chain, true, &json!({}))).await;
+            assert_eq!(result.is_err(), cut_off);
+            assert_eq!(matches!(result, Err(RpcError::OldTip)), cut_off);
         }
     }
 

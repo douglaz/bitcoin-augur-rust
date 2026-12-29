@@ -2,6 +2,16 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0, a new minor version may need changes from its users.
 
+## Unreleased
+
+### Fixed
+
+- No current fee is below what the node accepts (`mempoolminfee`). When the mempool of the node is full, that is above its usual minimum, and the quotes could be lower.
+- A longer wait has a fee when a shorter one has a fee at the same confidence. In rare histories it had none.
+- `/fees/target/{blocks}` answers with a `503` error while there are no fees yet, as `/fees` does. It sent an empty answer, or stored fees although `persistence.init_from_store` was off.
+- On the main network a collection fails when the newest block of the node is more than 3 hours old. A node that has lost its connections counted as healthy, and its fees became too low.
+- `/fees/target/4.5` gives the fees for 4 blocks. They were lower than those for 5 blocks.
+
 ## 0.3.0
 
 What you may have to change: `collector.interval_ms` must be at least 1000, and `FeeEstimator::with_config` refuses two block targets with the same whole number.

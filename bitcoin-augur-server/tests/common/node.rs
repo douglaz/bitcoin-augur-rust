@@ -10,7 +10,7 @@ pub fn answer(request: &Request, chain: &Value, loaded: bool, entries: &Value) -
     let answer = |call: &Value| {
         let result = match call["method"].as_str().unwrap() {
             "getblockchaininfo" => chain.clone(),
-            "getmempoolinfo" => json!({ "loaded": loaded }),
+            "getmempoolinfo" => json!({"loaded": loaded, "mempoolminfee": 0.00000123}),
             "getrawmempool" => {
                 // The details of all transactions at once make a node run out of memory.
                 assert_eq!(call["params"], json!([]));
